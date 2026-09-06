@@ -121,6 +121,67 @@ def sandbox_qt_io() -> None:
     except OSError as exc:
         check(bool(str(exc)), "the Qt directory-write error carries no message")
 
+    # A sandbox grant withdrawn *after* a successful open() -- surfacing at
+    # write(), flush() or close() instead -- must still raise PermissionError,
+    # not a plain OSError.  _report_save_failure and _on_autosave_failure only
+    # offer "Save As..." (the one thing that actually recovers a withdrawn
+    # grant) when the exception is a PermissionError; open()-stage denials
+    # were already classified, but the write/flush/close branches used to
+    # raise OSError unconditionally, silently downgrading the exact failure
+    # this recovery path exists for.
+    _real_file_error = neight.QFile.FileError
+    _permissions_error = _real_file_error.PermissionsError
+    _no_error = _real_file_error.NoError
+
+    def _make_fake_qfile(stage):
+        class _FakeQFile:
+            FileError = _real_file_error
+
+            def __init__(self, path):
+                self._error = _no_error
+
+            def open(self, mode):
+                return True
+
+            def write(self, data):
+                if stage == "write":
+                    self._error = _permissions_error
+                    return -1
+                return len(data)
+
+            def flush(self):
+                if stage == "flush":
+                    self._error = _permissions_error
+                    return False
+                return True
+
+            def close(self):
+                if stage == "close":
+                    self._error = _permissions_error
+
+            def error(self):
+                return self._error
+
+            def errorString(self):
+                return "Operation not permitted"
+
+        return _FakeQFile
+
+    original_qfile = neight.QFile
+    try:
+        for stage in ("write", "flush", "close"):
+            neight.QFile = _make_fake_qfile(stage)
+            try:
+                neight._sandbox_write_text(str(workdir / f"denied-{stage}.txt"), CORPUS)
+                check(False, f"a {stage}-stage permission denial did not raise")
+            except PermissionError:
+                check(True, "")
+            except OSError:
+                check(False, f"a {stage}-stage permission denial raised plain OSError "
+                              "instead of PermissionError -- Save As would not be offered")
+    finally:
+        neight.QFile = original_qfile
+
     # --- the app data folder ----------------------------------------------
     # Sandboxed, presets and recovery copies must land in Application Support:
     # ~/Documents there is the container's, invisible to the user and deleted
@@ -337,6 +398,74 @@ def sandbox_qt_io() -> None:
         window.close()
     finally:
         neight.QMessageBox.exec = original_exec
+        neight._sandbox_write_text = original_write
+        neight._macos_is_sandboxed = original
+        neight.Path.home = original_home
+
+    # --- a manual save recovers from a withdrawn grant with no dialog -------
+    # No API lets a sandboxed app reacquire a withdrawn grant silently -- the
+    # system Save panel is the only door back -- but a manual save means the
+    # user is already at the keyboard, so recovery skips the explanatory
+    # dialog autosave still needs and goes straight to a Save panel pre-filled
+    # with the file's own name.  save_file() must then report the *recovered*
+    # outcome, not the first attempt's failure: _maybe_save_changes takes a
+    # False return as "cancelled" and would otherwise refuse to close a window
+    # whose document was, in fact, just saved.
+    fake_home = pathlib.Path(tempfile.mkdtemp())
+    original_home = neight.Path.home
+    original = neight._macos_is_sandboxed
+    original_write = neight._sandbox_write_text
+    original_get_save = neight.QFileDialog.getSaveFileName
+    original_exec = neight.QMessageBox.exec
+    try:
+        neight.Path.home = staticmethod(lambda: fake_home)
+        neight._macos_is_sandboxed = lambda: True
+
+        exec_calls = []
+        neight.QMessageBox.exec = lambda self: (exec_calls.append(True), 0)[1]
+
+        window = neight.Notepad(initial_file=None, restore_last_session=False)
+        target = workdir / "மீண்டுமீண்டும்.txt"
+        target.write_bytes(b"old")
+        window.current_path = str(target)
+        window._grant_path = str(target)
+        window.editor.setPlainText(CORPUS)
+        window.editor.document().setModified(True)
+
+        denied_once = [True]
+
+        def _write_stub(pth, txt, **kw):
+            if denied_once[0]:
+                denied_once[0] = False
+                raise PermissionError(1, "Operation not permitted", str(pth))
+            return original_write(pth, txt, **kw)
+
+        neight._sandbox_write_text = _write_stub
+
+        save_as_calls = []
+
+        def _fake_get_save(parent, caption, initial_path, filt):
+            save_as_calls.append(initial_path)
+            return initial_path, filt
+
+        neight.QFileDialog.getSaveFileName = _fake_get_save
+
+        check(window.save_file(),
+              "a manual save did not report success after recovering via Save As")
+        equal(save_as_calls, [str(target)],
+              "the recovery panel was not pre-filled with the file's own path")
+        equal(exec_calls, [],
+              "a modal dialog was shown before the recovery panel, "
+              "instead of going straight to it")
+        equal(target.read_bytes().decode("utf-8"), CORPUS,
+              "the recovered save did not write the document")
+        equal(window.editor.document().isModified(), False,
+              "the document still looked unsaved after the recovered save")
+
+        window.close()
+    finally:
+        neight.QMessageBox.exec = original_exec
+        neight.QFileDialog.getSaveFileName = original_get_save
         neight._sandbox_write_text = original_write
         neight._macos_is_sandboxed = original
         neight.Path.home = original_home

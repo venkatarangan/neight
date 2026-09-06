@@ -7,6 +7,32 @@ Anything untagged is cross-platform.
 
 ---
 
+## 2026.088 — 2026-09-06
+
+### Fixed
+
+- **A save denied by a withdrawn sandbox grant now reports itself correctly.**
+  **[macOS]** The Store build's sandboxed write helper only recognised a
+  permission denial when it happened at the initial file open; a denial
+  surfacing later, during the write/flush/close that follows, was reported as
+  a generic I/O error instead — so the dialog that exists specifically to
+  explain this ("choose the file again to restore access") never appeared,
+  and the failure looked unrecoverable when Save As on the same file would
+  have fixed it immediately. All four stages now classify a withdrawn grant
+  the same way.
+
+- **A denied manual save now recovers itself in one click instead of two.**
+  **[macOS]** No sandboxed app can silently reacquire a withdrawn file grant —
+  only the system Save panel can restore it, and only a person clicking
+  through it counts as consent. A manual save already means the user is at
+  the keyboard, so the explanatory dialog is skipped for this case and the
+  Save panel opens directly, pre-filled with the same file. Auto-save keeps
+  its warning dialog, since that failure lands with no warning while the user
+  may be typing elsewhere. Fixed alongside this: a save recovered this way
+  was still being reported back as a failure, which would have made closing a
+  window, or starting New, wrongly refuse to proceed on a document that had,
+  in fact, just been saved.
+
 ## 2026.087 — 2026-08-24
 
 ### Fixed

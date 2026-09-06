@@ -26,7 +26,7 @@ from typing import Optional
 from urllib.parse import quote_plus
 
 # Version information
-VERSION = "2026.087"
+VERSION = "2026.088"
 
 DEFAULT_GOOGLE_SEARCH_URL_PREFIX = "https://www.google.com/search?q="
 DEFAULT_SORKUVAI_SEARCH_URL_PREFIX = "https://sorkuvai.tn.gov.in/?q="
@@ -1104,12 +1104,18 @@ def _sandbox_write_text(path, text: str, should_commit=None, route=None) -> bool
             written = qfile.write(payload[offset:])
             if written <= 0:
                 error = qfile.errorString()
+                denied = qfile.error() == QFile.FileError.PermissionsError
                 _sandbox_diag(f"save: QFile write FAILED for {path} ({error})")
+                if denied:
+                    raise PermissionError(1, error, str(path))
                 raise OSError(f"{error}: {path}")
             offset += written
         if not qfile.flush():
             error = qfile.errorString()
+            denied = qfile.error() == QFile.FileError.PermissionsError
             _sandbox_diag(f"save: QFile flush FAILED for {path} ({error})")
+            if denied:
+                raise PermissionError(1, error, str(path))
             raise OSError(f"{error}: {path}")
     finally:
         # close() flushes but swallows the error, so the check below is the
@@ -1118,7 +1124,10 @@ def _sandbox_write_text(path, text: str, should_commit=None, route=None) -> bool
 
     if qfile.error() != QFile.FileError.NoError:
         error = qfile.errorString()
+        denied = qfile.error() == QFile.FileError.PermissionsError
         _sandbox_diag(f"save: QFile close FAILED for {path} ({error})")
+        if denied:
+            raise PermissionError(1, error, str(path))
         raise OSError(f"{error}: {path}")
 
     _sandbox_diag(f"save: QFile ok for {path} ({len(payload)} bytes)")
@@ -4832,29 +4841,51 @@ class Notepad(QMainWindow):
                 self._start_autosave()
             return True
         except Exception as e:
-            self._report_save_failure(path, e, allow_save_as=allow_save_as)
-            return False
+            # _report_save_failure's return says whether it recovered the
+            # save itself (the sandboxed grant path can, via an inline
+            # Save As) -- callers like _maybe_save_changes take this as
+            # "did the document end up saved", so a recovered save must not
+            # be reported back as a failure.
+            return self._report_save_failure(path, e, allow_save_as=allow_save_as)
 
     def _report_save_failure(self, path: str, exc: Exception,
-                             allow_save_as: bool = True) -> None:
+                             allow_save_as: bool = True) -> bool:
         """Explain a failed manual save, and offer the one route that recovers.
+
+        Returns whether the document ended up saved after all -- True only
+        when the sandboxed recovery path below ran save_file_as and it
+        succeeded. Every other branch here ends in the document still
+        unsaved, so it returns False.
 
         Inside the sandbox a denied write is not a broken disk: macOS has
         withdrawn the grant for this file, and re-picking it through the Save
         panel mints a fresh one.  Reporting the bare errno instead sends the
         user looking for a problem that is not there -- the same reasoning as
         the Permission Denied message on the read side in _open_file_path.
+
+        A sandboxed app has no API to reacquire a withdrawn grant silently --
+        the system Save panel is the only door back, and only a person
+        clicking through it counts as consent. A manual save means the user
+        is already at the keyboard looking at this window, so there is
+        nothing an interposed dialog adds here that a status message does
+        not: go straight to the panel, pre-filled with this file's own name
+        (save_file_as's default when called with no argument), so recovering
+        is one click instead of two. Autosave's failure keeps the dialog in
+        _on_autosave_failure -- that one lands with no warning while the user
+        may be typing somewhere else, so it cannot skip straight to a modal
+        panel the same way.
         """
         denied = isinstance(exc, PermissionError)
         offer_save_as = allow_save_as and denied and _macos_is_sandboxed()
 
         if offer_save_as:
-            text = (
-                f"macOS did not grant Neight permission to write:\n{path}\n\n"
-                "Choosing the file again with Save As restores access.\n\n"
-                "Your changes are NOT saved."
+            self.status.showMessage(
+                "macOS withdrew permission to save this file — "
+                "choose it again to restore access", 6000,
             )
-        elif denied:
+            return self.save_file_as()
+
+        if denied:
             # Off the sandbox this is an ordinary permissions story, and the
             # errno is part of telling it.  An earlier version of this branch
             # dropped it and so said *less* than the bare "Could not save file"
@@ -4873,16 +4904,9 @@ class Notepad(QMainWindow):
         box.setIcon(QMessageBox.Critical)
         box.setWindowTitle("Save Failed")
         box.setText(text)
-        if offer_save_as:
-            save_as_btn = box.addButton("Save As\u2026", QMessageBox.AcceptRole)
-            box.addButton(QMessageBox.Close)
-            box.setDefaultButton(save_as_btn)
-        else:
-            save_as_btn = None
-            box.addButton(QMessageBox.Close)
+        box.addButton(QMessageBox.Close)
         box.exec()
-        if save_as_btn is not None and box.clickedButton() is save_as_btn:
-            self.save_file_as()
+        return False
 
     def _autosave(self):
         """Autosave the current file.
