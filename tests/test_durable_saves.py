@@ -345,6 +345,81 @@ def durable_saves(app, window) -> None:
     equal(guard.writing(), False,
           "an autosave wrote a document this window does not own")
 
+    # --- closing a window whose save was queued ----------------------------
+    # The user answers Save in the unsaved-changes prompt and the write is
+    # queued rather than refused.  The window must then *ask* about it -- the
+    # first version of this simply declined to close, with nothing said, which
+    # is the one outcome worse than a dialog.
+    titles = []
+    original_exec = neight.QMessageBox.exec
+    original_question = neight.QMessageBox.question
+    real_write = neight._write_user_text
+    try:
+        # Two different stubs, because they are two different calls: the
+        # unsaved-changes prompt is the *static* QMessageBox.question, which
+        # runs its own event loop in C++ and never reaches a Python-level
+        # exec() override -- stubbing only exec() hangs the run offscreen.
+        neight.QMessageBox.question = staticmethod(
+            lambda *args, **kwargs: (titles.append("Unsaved Changes"),
+                                     neight.QMessageBox.Yes)[1])
+        # Identified by its text, not its title: macOS ignores a message
+        # box's window title outright, so windowTitle() is empty there.
+        neight.QMessageBox.exec = lambda self: (
+            titles.append("Not Saved Yet"
+                          if "have not reached this file" in self.text()
+                          else f"other: {self.text()[:40]}"), 0)[1]
+
+        def _always_refuse(path, body, **kwargs):
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+
+        neight._write_user_text = _always_refuse
+        closing = workdir / "closing.txt"
+        closing.write_text("old", encoding="utf-8")
+        window.current_path = str(closing)
+        window._grant_path = str(closing)
+        window.saver.configure(str(closing), str(closing))
+        window.editor.setPlainText(CORPUS)
+        window.editor.document().setModified(True)
+
+        proceed = window._maybe_save_changes()
+        equal(titles, ["Unsaved Changes", "Not Saved Yet"],
+              "closing with a queued write did not ask about it")
+        equal(proceed, False,
+              "closing went ahead even though the dialog was dismissed")
+        check(window.saver.has_pending(),
+              "the queued write was dropped by the closing prompt")
+    finally:
+        neight._write_user_text = real_write
+        neight.QMessageBox.exec = original_exec
+        neight.QMessageBox.question = original_question
+        window.saver.clear_pending()
+        window.editor.document().setModified(False)
+
+    # --- a file that did not exist when its permission arrived -------------
+    # Save As creates the file, so at the moment the panel's grant lands there
+    # is nothing to open and nothing to mint a bookmark from.  It has to be
+    # pinned once the write has created it -- and this is the case that needs
+    # it most: in the field it was the first grant on a newly created file that
+    # was withdrawn, 24 times out of 41.
+    original_sandboxed = neight._macos_is_sandboxed
+    try:
+        neight._macos_is_sandboxed = lambda: True
+        fresh = workdir / "freshly-created.txt"
+        window.current_path = str(fresh)
+        window._grant_path = str(fresh)
+        window.saver.configure(str(fresh), str(fresh))
+        check(not neight._sandbox_grants.pinned(str(fresh)),
+              "a file that does not exist yet was somehow already pinned")
+        window.editor.setPlainText(CORPUS)
+        check(window._write_to_path(str(fresh)), "the first write of a new file failed")
+        check(neight._sandbox_grants.pinned(str(fresh)),
+              "a newly created file was never pinned, so its permission could "
+              "not be recovered later")
+    finally:
+        neight._sandbox_grants.unpin(str(fresh))
+        neight._macos_is_sandboxed = original_sandboxed
+        window.editor.document().setModified(False)
+
 
 if __name__ == "__main__":
     harness_main(durable_saves)

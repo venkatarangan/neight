@@ -4086,6 +4086,14 @@ class DocumentSaver(QObject):
     def started_at(self) -> float:
         return self._started_at
 
+    def writes_since_grant(self) -> int:
+        """How many writes the current permission has served.
+
+        The field that identified the cloud-folder bug: a grant about to be
+        withdrawn had always served exactly one.  Read by Debug Info.
+        """
+        return self._writes
+
     # -- doing the work ----------------------------------------------------
     def _attempt(self, text: str, kind: str, generation: int):
         """One write.  Returns (landed, superseded, exception)."""
@@ -6124,6 +6132,13 @@ class Notepad(QMainWindow):
     def _on_save_landed(self, kind: str):
         """A write reached the disk."""
         self.editor.document().setModified(False)
+        # A file created by Save As did not exist when the panel's grant
+        # arrived, so there was nothing to open and nothing to mint a bookmark
+        # from.  Now there is -- and this is the case that needs it most: in
+        # the logs it was always the *first* grant on a newly created file that
+        # was withdrawn, 24 times out of 41.  pin() is idempotent, so for a
+        # file that was already pinned at open this costs a dictionary lookup.
+        _sandbox_grants.pin(self._grant_path)
         self._clear_recovery_file()
         self._update_title()
         if kind == "catch-up":
@@ -8181,7 +8196,7 @@ th {{ background-color: {table_head_bg}; }}
                 lines.append(f"  Text kept at        : {self.saver.pending_copy()}")
             else:
                 lines.append("  Pending write       : none")
-            lines.append(f"  Writes since grant  : {self.saver._writes}")
+            lines.append(f"  Writes since grant  : {self.saver.writes_since_grant()}")
             if _macos_is_sandboxed():
                 folder = (_sandbox_grants.writable_folder_for(self.current_path)
                           if self.current_path else None)
@@ -11021,7 +11036,15 @@ th {{ background-color: {table_head_bg}; }}
         if ret == QMessageBox.Cancel:
             return False
         if ret == QMessageBox.Yes:
-            return self.save_file()
+            if self.save_file():
+                return True
+            # The save did not reach the disk.  If it was queued rather than
+            # rejected outright, silently refusing to close would be the worst
+            # of both worlds -- the window simply would not go, with nothing
+            # said -- so ask the question the queue exists to defer.
+            if self.saver.has_pending():
+                return self._ask_about_pending_save()
+            return False
         return True
 
     def _update_title(self, *_):
