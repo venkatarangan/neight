@@ -4407,6 +4407,9 @@ class Notepad(QMainWindow):
         self._document_lock = None
         self._recovery_path: Optional[Path] = None
         self._recovery_in_progress = False
+        # Set when the "could not even keep a copy" dialog has been shown for
+        # the current episode, so a retry every few minutes does not reopen it.
+        self._copy_failure_reported = False
         # One owner for every write of the user's file; see DocumentSaver.
         self.saver = DocumentSaver(
             text=lambda: self.editor.documentText(),
@@ -6141,6 +6144,7 @@ class Notepad(QMainWindow):
     def _on_save_landed(self, kind: str):
         """A write reached the disk."""
         self.editor.document().setModified(False)
+        self._copy_failure_reported = False
         # A file created by Save As did not exist when the panel's grant
         # arrived, so there was nothing to open and nothing to mint a bookmark
         # from.  Now there is -- and this is the case that needs it most: in
@@ -6187,6 +6191,13 @@ class Notepad(QMainWindow):
         self.editor.document().setModified(True)
         self._update_title()
         if self.saver.pending_copy() is None:
+            # Said once per episode, not once per retry.  deferred fires on
+            # every failed attempt, and the retry schedule reaches five-minute
+            # intervals, so without this the only genuinely urgent dialog in
+            # here would reappear for as long as the condition lasted.
+            if self._copy_failure_reported:
+                return
+            self._copy_failure_reported = True
             QMessageBox.critical(
                 self,
                 "Could Not Keep a Copy",
