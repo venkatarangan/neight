@@ -70,3 +70,13 @@ design = ["pillow>=13,<14"]
 # build or install, and `neight.py` is run directly.  Without this uv would
 # look for a build backend and refuse to resolve.
 package = false
+
+# **Load-bearing.**  uv's own default is `default-groups = ["dev"]`, which
+# means a plain `uv sync` -- and `uv sync --group build` -- installs `dev` as
+# well, so the build environment quietly carries pre-commit, ruff, virtualenv
+# and nodeenv.  That is exactly the condition that shipped a 68.2 MB
+# `Neight.exe` for three weeks where a clean build gives 50.4 MB, because
+# PyInstaller's hooks bundle whatever they can import.  Emptying this makes
+# each group say what it means: `uv sync` is the runtime alone, and nothing
+# arrives in an environment without being named.
+default-groups = []
