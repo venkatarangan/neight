@@ -20,6 +20,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -51,11 +52,15 @@ def durable_saves(app, window) -> None:
           "a hand-built EPERM OSError was not recognised as a refusal")
     check(not neight._is_denied(OSError(errno.ENOSPC, "No space left")),
           "a full disk was misreported as a permission problem")
-    # A Windows sharing violation is a file held open for a moment, not a right
-    # withdrawn.  Conflating them is the regression 2026.087 had to undo, and
-    # it would also send Windows users down the macOS grant-recovery path.
-    check(not neight._is_denied(_win_error(32)),
-          "a Windows sharing violation was treated as a withdrawn permission")
+    # A Windows refusal is a refusal, and saying so is what gets a read-only
+    # file or one held open by another program its own message back rather than
+    # a bare errno -- the point of the 2026.087 fix.  What that release had to
+    # undo was treating it as *the macOS sandbox withdrawing a grant*, which is
+    # a separate question every caller asks _macos_is_sandboxed() about; and
+    # whether it is worth retrying is a third, which _is_transient answers.
+    check(neight._is_denied(_win_error(5)),
+          "a Windows read-only file was not recognised as a refusal, so it "
+          "loses the message that names the likely cause")
     check(neight._is_transient(_win_error(32)),
           "a Windows sharing violation was not treated as worth retrying")
     check(neight._is_transient(_win_error(5)),
@@ -344,6 +349,110 @@ def durable_saves(app, window) -> None:
     guard.save_background()
     equal(guard.writing(), False,
           "an autosave wrote a document this window does not own")
+
+    # --- the modified flag must never claim a write that did not happen ----
+    # Three ways this went wrong, all of them silent: the flag is what
+    # _maybe_save_changes consults, so a document wrongly marked saved is one
+    # that File > New, File > Open and closing the window all walk past
+    # without asking, leaving the text only in a copy nobody mentioned.
+    real_write = neight._write_user_text
+    refuse_all = [True]
+
+    def _refuse_all(path, body, **kwargs):
+        if refuse_all[0]:
+            raise PermissionError(errno.EPERM, "Operation not permitted", str(path))
+        return real_write(path, body, **kwargs)
+
+    flagged = workdir / "flagged.txt"
+    flagged.write_text("old", encoding="utf-8")
+    try:
+        neight._write_user_text = _refuse_all
+        window.current_path = str(flagged)
+        window._grant_path = str(flagged)
+        window.saver.configure(str(flagged), str(flagged))
+        window.editor.setPlainText(CORPUS)
+        window.editor.document().setModified(True)
+
+        equal(window._write_to_path(str(flagged)), False,
+              "a queued manual save reported the bytes as written")
+        equal(window.editor.document().isModified(), True,
+              "a queued manual save marked the document saved, so closing it "
+              "would not ask")
+
+        # An autosave tick that cannot start a write must leave the flag alone.
+        window.saver.clear_pending()
+        window.editor.document().setModified(True)
+        window.saver._writing = True          # as if a slow write were in flight
+        try:
+            window._autosave()
+            equal(window.editor.document().isModified(), True,
+                  "an autosave tick that started no write still cleared the "
+                  "modified flag")
+        finally:
+            window.saver._writing = False
+
+        # And a landed *background* write must not clear a flag that typing
+        # during the write set again -- those characters are not in the
+        # snapshot that was written.
+        refuse_all[0] = False
+        window.editor.document().setModified(True)
+        window._on_save_landed("autosave")
+        equal(window.editor.document().isModified(), True,
+              "a background autosave cleared a flag set by typing mid-write, "
+              "so those characters would never be written or asked about")
+        # A synchronous one does settle it: nothing can be typed between
+        # reading the text and writing it.
+        window._on_save_landed("catch-up")
+        equal(window.editor.document().isModified(), False,
+              "a catch-up write left the document looking unsaved")
+    finally:
+        neight._write_user_text = real_write
+        window.saver.clear_pending()
+        window.editor.document().setModified(False)
+
+    # --- a manual save must not interleave with the autosave worker --------
+    # On the sandboxed route a write is open-truncate-write on the final path,
+    # and should_commit is consulted before the open -- so bumping the
+    # generation cannot stop a worker already inside its write loop.  Two
+    # writers there interleave from offset zero and the older snapshot can be
+    # the one that finishes last.
+    serial = workdir / "serial.txt"
+    serial.write_text("old", encoding="utf-8")
+    order = []
+    real_write = neight._write_user_text
+
+    def _slow_write(path, body, **kwargs):
+        order.append(("start", body[:5]))
+        time.sleep(0.15)
+        result = real_write(path, body, **kwargs)
+        order.append(("end", body[:5]))
+        return result
+
+    try:
+        neight._write_user_text = _slow_write
+        saver2 = neight.DocumentSaver(
+            text=lambda: "SECOND-text",
+            log=logged.append,
+            owns_document=lambda: True,
+            keep_copy=_keep_copy,
+        )
+        saver2.configure(str(serial), str(serial))
+        saver2._text = lambda: "FIRST-text"
+        saver2.save_background()
+        time.sleep(0.02)                       # the worker is inside its write
+        saver2._text = lambda: "SECOND-text"
+        saver2.save_now()                      # Ctrl+S during that write
+        for _ in range(300):
+            neight.QApplication.processEvents()
+            if not saver2.writing():
+                break
+            time.sleep(0.01)
+        equal([step for step, _ in order], ["start", "end", "start", "end"],
+              f"the two writes interleaved rather than serialising: {order}")
+        equal(serial.read_text(encoding="utf-8"), "SECOND-text",
+              "the older snapshot was the one left on disk")
+    finally:
+        neight._write_user_text = real_write
 
     # --- closing a window whose save was queued ----------------------------
     # The user answers Save in the unsaved-changes prompt and the write is

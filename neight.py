@@ -1028,18 +1028,22 @@ _TRANSIENT_ERRNOS = frozenset((errno.EBUSY, errno.EAGAIN, errno.EINTR, errno.ETX
 
 
 def _is_denied(exc: BaseException) -> bool:
-    """True when the system refused permission outright (EACCES / EPERM).
+    """True when the system refused permission to write.
 
-    Deliberately false for every Windows error.  There, a read-only file and a
-    file held open for a moment by OneDrive both surface as PermissionError,
-    neither is a right being taken away, and routing either into the macOS
-    grant-recovery path is the regression 2026.087 had to undo.  Windows
-    failures are retried (see _is_transient) and otherwise reported with their
-    own error text.
+    True on Windows too, which is what gets a read-only file or one held open
+    by another program its own message back ("may be read-only, or open in
+    another program") instead of a bare errno -- the point of the 2026.087
+    fix.  What that release actually had to undo was treating such a failure as
+    *the macOS sandbox withdrawing a grant*, and that is a separate question:
+    every caller that acts on a withdrawn grant asks _macos_is_sandboxed() as
+    well, and the sandboxed write path this feeds is macOS-only to begin with.
+
+    Transience is also a separate question -- a Windows sharing violation is
+    worth retrying and a read-only file is not, which is _is_transient's job.
     """
-    if getattr(exc, "winerror", None) is not None:
-        return False
     if isinstance(exc, PermissionError):
+        return True
+    if getattr(exc, "winerror", None) in _WINDOWS_BUSY_WINERRORS:
         return True
     return getattr(exc, "errno", None) in _DENIED_ERRNOS
 
@@ -1150,6 +1154,12 @@ def _qt_access_lost(path) -> bool:
     whole section.  So the question has to be asked through the same engine the
     write went through: can this process still open the file at all?
     """
+    # A file that has been deleted or renamed underneath us cannot be opened
+    # either, and reporting that as "macOS withheld permission" would send the
+    # user looking for a permission problem that does not exist.  Metadata
+    # reads need no grant in the sandbox, so this question is always answerable.
+    if not QFileInfo(str(path)).exists():
+        return False
     probe = QFile(str(path))
     if probe.open(QIODevice.OpenModeFlag.ReadOnly):
         probe.close()
@@ -1789,7 +1799,11 @@ class _SandboxGrants:
             return
         # Keep only the most recently useful file bookmarks: one per file ever
         # opened would grow without limit, and an old one is worth little.
-        files = sorted(self._files.items(), key=lambda kv: kv[1]["seen"], reverse=True)
+        # Copied before sorting: revive_file can run on the autosave worker
+        # while the UI thread pins a newly opened file, and iterating the live
+        # dictionary would then raise out of a signal handler.
+        files = sorted(dict(self._files).items(),
+                       key=lambda kv: kv[1]["seen"], reverse=True)
         files = files[: self._MAX_REMEMBERED_FILES]
         self._files = dict(files)
         payload = {
@@ -1824,6 +1838,11 @@ class _SandboxGrants:
         for folder in self._folders:
             if folder.get("verified"):
                 continue
+            # A previous attempt may have resolved and started an access that
+            # then failed the write probe.  Overwriting the field would leak
+            # both the started scoped access -- macOS caps how many a process
+            # may hold -- and the CFURL behind it.
+            self._drop_access(folder)
             access = _macos_bookmark_resolve(folder["bookmark"])
             if access is None:
                 folder["note"] = "bookmark did not resolve"
@@ -1851,6 +1870,14 @@ class _SandboxGrants:
             else:
                 folder["note"] = "resolved but not writable"
                 self._log(f"GRANTS: folder not writable {folder['path']!r}")
+
+    @staticmethod
+    def _drop_access(folder) -> None:
+        """Stop and release the scoped access an entry is holding, if any."""
+        access = folder.get("access")
+        if access is not None:
+            access.stop()
+        folder["access"] = None
 
     def _probe_writable(self, folder) -> bool:
         """Can this process create a file in ``folder`` right now?"""
@@ -1887,7 +1914,11 @@ class _SandboxGrants:
         entry = {"path": folder, "bookmark": bookmark, "access": None,
                  "verified": False, "note": "new"}
         # Drop any remembered folder this one now contains, so the list stays
-        # the short list of roots the user actually chose.
+        # the short list of roots the user actually chose -- releasing each
+        # one's access rather than just forgetting the object holding it.
+        superseded = [f for f in self._folders if _is_within(f["path"], folder)]
+        for entry in superseded:
+            self._drop_access(entry)
         self._folders = [f for f in self._folders if not _is_within(f["path"], folder)]
         self._folders.append(entry)
         self.activate_folders()
@@ -1900,9 +1931,7 @@ class _SandboxGrants:
         kept = []
         for entry in self._folders:
             if os.path.normpath(entry["path"]) == os.path.normpath(str(folder)):
-                access = entry.get("access")
-                if access is not None:
-                    access.stop()
+                self._drop_access(entry)
                 continue
             kept.append(entry)
         self._folders = kept
@@ -4042,6 +4071,9 @@ class DocumentSaver(QObject):
         self._pending_copy = None
         self._attempts = 0
         self._writes = 0
+        # Held across the actual write, so a manual save and the autosave
+        # worker cannot be inside one at the same time; see _attempt.
+        self._write_lock = threading.Lock()
         self._retry = QTimer(self)
         self._retry.setSingleShot(True)
         self._retry.timeout.connect(self._retry_now)
@@ -4104,22 +4136,39 @@ class DocumentSaver(QObject):
         return self._writes
 
     # -- doing the work ----------------------------------------------------
-    def _attempt(self, text: str, kind: str, generation: int):
-        """One write.  Returns (landed, superseded, exception)."""
+    def _attempt(self, text: str, kind: str, generation: int, target, grant):
+        """One write.  Returns (landed, superseded, exception).
+
+        ``target`` and ``grant`` are passed in rather than read from self: this
+        runs on the autosave worker as well as the UI thread, and configure()
+        can reassign both while a write is in flight -- a Save As, an Open or a
+        New in the seconds a cloud write can take.  Reading them here would
+        write the previous document's snapshot into the newly chosen file.
+
+        The lock makes the writes serial.  Not belt and braces: on the
+        sandboxed route a write is an open-truncate-write on the final path and
+        ``should_commit`` is consulted *before* the open, so bumping the
+        generation cannot stop a worker already inside its write loop.  Two
+        writers there interleave from offset zero, and the older snapshot can
+        be the one that finishes last.  Serialising costs a manual save the
+        remainder of an in-flight autosave -- which it would have spent writing
+        anyway -- and makes the last writer the newest text, always.
+        """
         route = []
-        self._writes += 1
-        try:
-            committed = _write_user_text(
-                self.target, text, grant_path=self.grant, route=route,
-                should_commit=lambda: generation == self._generation,
-            )
-        except Exception as exc:
-            self._log(self._describe(kind, route, f"failed {exc!r}"))
-            return False, False, exc
-        self._log(self._describe(kind, route, "ok" if committed else "superseded"))
+        with self._write_lock:
+            self._writes += 1
+            try:
+                committed = _write_user_text(
+                    target, text, grant_path=grant, route=route,
+                    should_commit=lambda: generation == self._generation,
+                )
+            except Exception as exc:
+                self._log(self._describe(kind, route, f"failed {exc!r}", target))
+                return False, False, exc
+        self._log(self._describe(kind, route, "ok" if committed else "superseded", target))
         return committed, not committed, None
 
-    def _describe(self, kind, route, outcome) -> str:
+    def _describe(self, kind, route, outcome, target=None) -> str:
         """One log line per write, in the always-on autosave log.
 
         The route is the load-bearing field: "folder-grant" means the durable
@@ -4133,7 +4182,7 @@ class DocumentSaver(QObject):
                 f"route={route[0] if route else 'none'} "
                 f"owns-document={'yes' if self._owns_document() else 'no'} "
                 f"writes-since-grant={self._writes} attempt={self._attempts + 1} "
-                f"path={self.target!r}")
+                f"path={(target if target is not None else self.target)!r}")
 
     def save_now(self, kind: str = "manual") -> bool:
         """Write the document now, on this thread.  Never raises.
@@ -4147,35 +4196,47 @@ class DocumentSaver(QObject):
         # A manual save supersedes an autosave still in flight, so that older
         # snapshot is dropped rather than landing on top of these bytes.
         self.invalidate()
-        landed, superseded, exc = self._attempt(self._text(), kind, self._generation)
+        landed, superseded, exc = self._attempt(
+            self._text(), kind, self._generation, self.target, self.grant)
         if landed or superseded:
             self._succeeded(kind)
             return True
         self._defer(exc)
         return False
 
-    def save_background(self) -> None:
-        """Autosave on a worker thread, so a slow disk never stalls typing."""
+    def save_background(self) -> bool:
+        """Autosave on a worker thread, so a slow disk never stalls typing.
+
+        Returns whether a write was actually started.  The caller clears the
+        document's modified flag optimistically, and must only do so when the
+        answer is yes: every early return below leaves the document genuinely
+        unsaved, and a flag cleared for a write that never happened is how the
+        newest text goes missing with nothing asking about it.
+        """
         if not self.target or self._writing or self._pending:
             # Already writing, or a retry is scheduled that will write the
             # current text anyway -- a tick now would only duplicate it.
-            return
+            return False
         if not self._owns_document():
-            return
+            return False
         text = self._text()
         self.invalidate()
         generation = self._generation
+        # Captured here, on the UI thread, for the reasons in _attempt.
+        target, grant = self.target, self.grant
         self._writing = True
         self._started_at = time.monotonic()
 
         def _worker():
-            landed, superseded, exc = self._attempt(text, "autosave", generation)
+            landed, superseded, exc = self._attempt(
+                text, "autosave", generation, target, grant)
             if superseded:
                 self._finished.emit("", None)
             else:
                 self._finished.emit("autosave", None if landed else exc)
 
         threading.Thread(target=_worker, daemon=True).start()
+        return True
 
     def _on_finished(self, kind: str, exc) -> None:
         self._writing = False
@@ -4194,7 +4255,7 @@ class DocumentSaver(QObject):
         self._retry.stop()
         self.invalidate()
         landed, superseded, exc = self._attempt(
-            self._text(), "catch-up", self._generation)
+            self._text(), "catch-up", self._generation, self.target, self.grant)
         if landed or superseded:
             self._succeeded("catch-up")
             return True
@@ -4202,7 +4263,15 @@ class DocumentSaver(QObject):
         return False
 
     def _retry_now(self) -> None:
-        if not self._pending or not self.target:
+        if not self._pending:
+            return
+        if not self.target:
+            # Nothing left to write to.  Clearing rather than returning: a
+            # queue that can never drain keeps "(not saved yet)" in the title
+            # for ever and makes every close, New and Open ask about a file
+            # that is gone.  The emergency copy stays on disk regardless.
+            self._log("SAVE: queued write dropped, its document is gone")
+            self.clear_pending()
             return
         if not self._owns_document():
             # Another window owns the file now.  Keep the copy, keep waiting,
@@ -4410,6 +4479,10 @@ class Notepad(QMainWindow):
         # Set when the "could not even keep a copy" dialog has been shown for
         # the current episode, so a retry every few minutes does not reopen it.
         self._copy_failure_reported = False
+        # What _maybe_save_changes is being asked on behalf of: "close", "new"
+        # or "open".  Only the wording of the pending-save question depends on
+        # it; see _ask_about_pending_save.
+        self._pending_save_context = "close"
         # One owner for every write of the user's file; see DocumentSaver.
         self.saver = DocumentSaver(
             text=lambda: self.editor.documentText(),
@@ -5415,7 +5488,7 @@ class Notepad(QMainWindow):
 
     # --- Core features ---
     def new_file(self):
-        if not self._maybe_save_changes():
+        if not self._maybe_save_changes("new"):
             return
         self._clear_recovery_file()
         self.editor.clear()
@@ -5777,7 +5850,7 @@ class Notepad(QMainWindow):
             pass
 
     def open_file(self):
-        if not self._maybe_save_changes():
+        if not self._maybe_save_changes("open"):
             return
         self._pre_file_dialog()
         path, _ = QFileDialog.getOpenFileName(
@@ -6043,13 +6116,21 @@ class Notepad(QMainWindow):
         path_obj = Path(path)
         self.saver.configure(path, self._io_path(path))
         landed = self.saver.save_now("manual")
-        # The editor's text is what will reach this file either way -- it is
-        # either there now or in an emergency copy with a retry scheduled -- so
-        # the document's idea of its own format is settled in both cases.
-        self._source_encoding = "utf-8"
-        self._source_had_bom = False
-        self._source_newline = self.NATIVE_NEWLINE
-        self.editor.document().setModified(False)
+        # Only a write that reached the disk settles the document's format, and
+        # only it may clear the modified flag.  Clearing it for a queued write
+        # looked harmless -- the queue still knew -- but on the Save As path
+        # below the queue is then deliberately dropped, which left a document
+        # that was neither modified nor pending while nothing had been
+        # written: File > New, File > Open and closing the window all walked
+        # straight past it, and the text survived only in a copy the user had
+        # not been told about.
+        if landed:
+            self._source_encoding = "utf-8"
+            self._source_had_bom = False
+            self._source_newline = self.NATIVE_NEWLINE
+            self.editor.document().setModified(False)
+        else:
+            self.editor.document().setModified(True)
         if not self._holds_document_lock():
             self._write_autosave_log(
                 f"DOCUMENT LOCK: manual save written without ownership; "
@@ -6135,15 +6216,32 @@ class Notepad(QMainWindow):
             self._recovery_write()
             return
         self.saver.configure(self.current_path, self._io_path(self.current_path))
-        # Optimistically clear the dirty flag.  _on_save_deferred puts it back
-        # if the write does not land, so the title never claims a file is
-        # current when it is not.
-        self.editor.document().setModified(False)
-        self.saver.save_background()
+        # Optimistically clear the dirty flag, but only once a write has
+        # actually started: save_background declines when one is already in
+        # flight or a retry is queued, and a flag cleared for a write that
+        # never happened is how the newest text goes missing with nothing
+        # asking about it.  _on_save_deferred puts it back if the write that
+        # did start then fails.
+        if self.saver.save_background():
+            self.editor.document().setModified(False)
 
     def _on_save_landed(self, kind: str):
-        """A write reached the disk."""
-        self.editor.document().setModified(False)
+        """A write reached the disk.
+
+        Deliberately does *not* clear the modified flag.  An autosave snapshots
+        the text, clears the flag and writes on a worker thread; anything typed
+        while that write is in flight sets the flag again, correctly, because
+        those characters are not in the snapshot that is being written.
+        Clearing it here recorded them as saved -- no later tick would fire and
+        nothing would ask at closing time, so a cloud write slow enough to type
+        through lost whatever was typed. The synchronous paths clear the flag
+        themselves, where "landed" and "the text in the editor" do mean the
+        same thing, because nothing can be typed between reading the text and
+        writing it: a manual save and a catch-up both run to completion on this
+        thread.
+        """
+        if kind != "autosave":
+            self.editor.document().setModified(False)
         self._copy_failure_reported = False
         # A file created by Save As did not exist when the panel's grant
         # arrived, so there was nothing to open and nothing to mint a bookmark
@@ -11000,15 +11098,22 @@ th {{ background-color: {table_head_bg}; }}
 
     # --- Helpers ---
     def _ask_about_pending_save(self) -> bool:
-        """Closing a window whose text has not reached its file.
+        """The text has not reached its file, and the document is going away.
 
         Returns whether it is all right to proceed.  One more attempt is made
         before anything is shown: the usual cause is a permission Neight can
         recover by itself, and in that case the right dialog is no dialog.
+
+        _maybe_save_changes is reached from closing a window, from File > New
+        and from File > Open, and what is about to happen differs -- so the
+        wording and the button do too.  Telling someone that "closing this
+        window" stops the retry when they pressed Ctrl+N is the kind of
+        mismatch that makes a person distrust the rest of a dialog.
         """
         if self.saver.flush():
             self.status.showMessage("Saved", 2000)
             return True
+        closing = self._pending_save_context == "close"
         copy = self.saver.pending_copy()
         kept = f"\n\nA copy of your text is kept here:\n{copy}" if copy else ""
         box = QMessageBox(self)
@@ -11017,20 +11122,26 @@ th {{ background-color: {table_head_bg}; }}
         box.setText(
             f"Your changes have not reached this file:\n{self.current_path}\n\n"
             f"{self.saver.pending_error()}{kept}\n\n"
-            "Neight has been retrying in the background. Closing this window "
-            "stops that."
+            + ("Neight has been retrying in the background. Closing this "
+               "window stops that."
+               if closing else
+               "Neight has been retrying in the background. Replacing this "
+               "document stops that.")
         )
         save_elsewhere = box.addButton("Save As…", QMessageBox.AcceptRole)
-        close_anyway = box.addButton("Close Anyway", QMessageBox.DestructiveRole)
+        proceed = box.addButton(
+            "Close Anyway" if closing else "Discard and Continue",
+            QMessageBox.DestructiveRole)
         box.addButton(QMessageBox.Cancel)
         box.setDefaultButton(save_elsewhere)
         box.exec()
         clicked = box.clickedButton()
         if clicked is save_elsewhere:
             return self.save_file_as()
-        return clicked is close_anyway
+        return clicked is proceed
 
-    def _maybe_save_changes(self) -> bool:
+    def _maybe_save_changes(self, context: str = "close") -> bool:
+        self._pending_save_context = context
         if not self.editor.document().isModified() and not self.saver.has_pending():
             return True
         # A write that has not landed is the one thing worth a dialog, and this
@@ -11574,7 +11685,7 @@ class NeightApplication(QApplication):
                 if self._main_window is not None:
                     # Post-startup: a file was opened while the app is already running.
                     win = self._main_window
-                    if win._maybe_save_changes():
+                    if win._maybe_save_changes("open"):
                         win._open_file_path(path)
                 else:
                     # Pre-startup: buffer so main() can pass it as initial_file.
