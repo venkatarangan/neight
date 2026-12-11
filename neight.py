@@ -1707,12 +1707,13 @@ class _SandboxGrants:
 
     **Threads.**  pin/unpin and the folder calls run on the UI thread;
     revive_file can also run on the autosave worker, since that is where a
-    refused background write discovers it needs repairing.  Only one write is
-    ever in flight per window (DocumentSaver guards that), so the overlap is
-    narrow, and the two things it touches tolerate it: the dictionaries are
-    plain CPython dicts, and _save() goes through _atomic_write_text, whose
-    temp name is unique per call -- two writers cannot destroy each other's
-    file, the later rename simply wins.
+    refused background write discovers it needs repairing.  So a pin and a
+    revival genuinely can overlap -- DocumentSaver serialises the *writes*, not
+    the bookkeeping around them -- and the two things that overlap tolerate it:
+    the containers are plain CPython dicts and are copied before being
+    iterated, and _save() goes through _atomic_write_text, whose temp name is
+    unique per call, so two writers cannot destroy each other's file and the
+    later rename simply wins.
     """
 
     _MAX_REMEMBERED_FILES = 64
