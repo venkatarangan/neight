@@ -228,3 +228,5 @@ make_slides.py
 # Working notes, throwaway scripts and handover drafts kept next to the repo
 # but never committed.
 localtemp/
+# Autosave log / settings.json copies pulled in here for diagnosing bugs
+local-logfiles/

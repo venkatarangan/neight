@@ -14,6 +14,7 @@ between the two paths shows up here first, not in a user's manuscript.
 """
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import time
@@ -121,66 +122,87 @@ def sandbox_qt_io() -> None:
     except OSError as exc:
         check(bool(str(exc)), "the Qt directory-write error carries no message")
 
-    # A sandbox grant withdrawn *after* a successful open() -- surfacing at
-    # write(), flush() or close() instead -- must still raise PermissionError,
-    # not a plain OSError.  _report_save_failure and _on_autosave_failure only
-    # offer "Save As..." (the one thing that actually recovers a withdrawn
-    # grant) when the exception is a PermissionError; open()-stage denials
-    # were already classified, but the write/flush/close branches used to
-    # raise OSError unconditionally, silently downgrading the exact failure
-    # this recovery path exists for.
-    _real_file_error = neight.QFile.FileError
-    _permissions_error = _real_file_error.PermissionsError
-    _no_error = _real_file_error.NoError
-
-    def _make_fake_qfile(stage):
-        class _FakeQFile:
-            FileError = _real_file_error
-
-            def __init__(self, path):
-                self._error = _no_error
-
-            def open(self, mode):
-                return True
-
-            def write(self, data):
-                if stage == "write":
-                    self._error = _permissions_error
-                    return -1
-                return len(data)
-
-            def flush(self):
-                if stage == "flush":
-                    self._error = _permissions_error
-                    return False
-                return True
-
-            def close(self):
-                if stage == "close":
-                    self._error = _permissions_error
-
-            def error(self):
-                return self._error
-
-            def errorString(self):
-                return "Operation not permitted"
-
-        return _FakeQFile
-
-    original_qfile = neight.QFile
+    # A refusal has to arrive as PermissionError: that is what the queue, the
+    # retry and every message key on.  This is *the* bug the save rewrite
+    # exists for, so it is tested the only way that cannot lie -- by having the
+    # operating system refuse a real file.
+    #
+    # Qt is no help in classifying one.  QFile.error() is OpenError for any
+    # failed open, EACCES and EPERM alike, and PermissionsError is a value a
+    # denied open never produces.  The previous version of this test asserted
+    # against a fake QFile that returned PermissionsError anyway, so it passed
+    # for a year while the shipped code could not classify a single real
+    # denial -- 24 of 24 in one user's logs arrived as plain OSError, and the
+    # recovery that existed for them was never offered.  Never mock the thing
+    # under test into agreeing with you.
+    #
+    # chmod gives EACCES; the immutable flag gives EPERM, which is the errno a
+    # macOS sandbox denial actually returns.
+    denied_file = workdir / "denied.txt"
+    denied_file.write_bytes(b"old")
+    os.chmod(denied_file, 0o400)
     try:
-        for stage in ("write", "flush", "close"):
-            neight.QFile = _make_fake_qfile(stage)
-            try:
-                neight._sandbox_write_text(str(workdir / f"denied-{stage}.txt"), CORPUS)
-                check(False, f"a {stage}-stage permission denial did not raise")
-            except PermissionError:
-                check(True, "")
-            except OSError:
-                check(False, f"a {stage}-stage permission denial raised plain OSError "
-                              "instead of PermissionError -- Save As would not be offered")
+        neight._sandbox_write_text(str(denied_file), CORPUS)
+        check(False, "an EACCES write did not raise at all")
+    except PermissionError:
+        check(True, "")
+    except OSError as exc:
+        check(False, f"an EACCES write raised {type(exc).__name__} rather than "
+                     "PermissionError, so it would never be queued or retried")
     finally:
-        neight.QFile = original_qfile
+        os.chmod(denied_file, 0o600)
+
+    if sys.platform == "darwin":
+        subprocess.run(["chflags", "uchg", str(denied_file)], check=False)
+        try:
+            neight._sandbox_write_text(str(denied_file), CORPUS)
+            check(False, "an EPERM write did not raise at all")
+        except PermissionError:
+            check(True, "")
+        except OSError as exc:
+            check(False, f"an EPERM write raised {type(exc).__name__} rather than "
+                         "PermissionError -- EPERM is the sandbox's own errno")
+        finally:
+            subprocess.run(["chflags", "nouchg", str(denied_file)], check=False)
+    equal(denied_file.read_bytes(), b"old", "a refused write still changed the file")
+
+    # The recovery hook gets exactly one attempt.  More would spin on a grant
+    # that is genuinely gone (observed: 30 episodes, none ever recovered on
+    # their own); none would throw away the one silent repair available.
+    revive_calls = []
+    os.chmod(denied_file, 0o400)
+    try:
+        neight._sandbox_write_text(
+            str(denied_file), CORPUS,
+            revive=lambda: (revive_calls.append("tried"), False)[1])
+        check(False, "a refused write whose revive failed did not raise")
+    except PermissionError:
+        check(True, "")
+    finally:
+        os.chmod(denied_file, 0o600)
+    equal(revive_calls, ["tried"], "the revive hook was not tried exactly once")
+
+    # And when revive reports that access is back, the write is retried once
+    # and lands -- which is what makes a refusal invisible to the user.
+    recovered = workdir / "recovered.txt"
+    recovered.write_bytes(b"old")
+    os.chmod(recovered, 0o400)
+    route = []
+
+    def _unlock():
+        os.chmod(recovered, 0o600)
+        return True
+
+    try:
+        committed = neight._sandbox_write_text(
+            str(recovered), CORPUS, route=route, revive=_unlock)
+    finally:
+        os.chmod(recovered, 0o600)
+    check(committed, "a write did not land after revive restored access")
+    equal(route, ["qfile-revived"],
+          "a revived write did not record itself as such in the log")
+    equal(recovered.read_text(encoding="utf-8"), CORPUS,
+          "the revived write did not write the document")
 
     # --- the app data folder ----------------------------------------------
     # Sandboxed, presets and recovery copies must land in Application Support:
@@ -258,10 +280,10 @@ def sandbox_qt_io() -> None:
         # here, hence the explicit pump.
         for _ in range(200):
             neight.QApplication.processEvents()
-            if not window._autosave_in_progress:
+            if not window.saver.writing():
                 break
             time.sleep(0.01)
-        equal(window._autosave_in_progress, False, "the autosave worker never finished")
+        equal(window.saver.writing(), False, "the autosave worker never finished")
         equal(autosaved.read_bytes().decode("utf-8"), CORPUS,
               "the sandboxed autosave did not write the document")
 
@@ -339,9 +361,12 @@ def sandbox_qt_io() -> None:
         neight._macos_is_sandboxed = original
         del neight._sandbox_external_open_handles[:]
 
-    # --- a failed autosave must be loud, and must not lose the text ---------
-    # A three-second status message is how someone keeps typing for an hour
-    # into a file that is no longer being written.
+    # --- a refused autosave must be quiet, kept, and retried ---------------
+    # The old behaviour here was a modal dialog plus autosave switching itself
+    # off.  For the condition that actually occurs in the field -- a permission
+    # Neight can get back by itself seconds later -- that was the wrong trade:
+    # it interrupted someone mid-sentence to report something recoverable, and
+    # then stopped protecting the document it had just warned about.
     fake_home = pathlib.Path(tempfile.mkdtemp())
     original_home = neight.Path.home
     original = neight._macos_is_sandboxed
@@ -350,50 +375,75 @@ def sandbox_qt_io() -> None:
     try:
         neight.Path.home = staticmethod(lambda: fake_home)
         neight._macos_is_sandboxed = lambda: True
-        # The report is modal; offscreen it would block the run forever.
-        neight.QMessageBox.exec = lambda self: 0
+        exec_calls = []
+        neight.QMessageBox.exec = lambda self: (exec_calls.append(True), 0)[1]
 
         window = neight.Notepad(initial_file=None, restore_last_session=False)
         doomed = workdir / "\u0b95\u0bc8\u0baf\u0bc6\u0bb4\u0bc1\u0ba4\u0bcd\u0ba4\u0bc1.txt"
         doomed.write_bytes(b"old")
         window.current_path = str(doomed)
         window._grant_path = str(doomed)
+        window.saver.configure(str(doomed), str(doomed))
         window.editor.setPlainText(CORPUS)
         window.editor.document().setModified(True)
         window._start_autosave()
 
-        def _denied(*_a, **_kw):
-            raise PermissionError(1, "Operation not permitted", str(doomed))
+        refuse = [True]
 
-        neight._sandbox_write_text = _denied
+        def _maybe_denied(pth, txt, **kw):
+            if refuse[0]:
+                raise PermissionError(1, "Operation not permitted", str(pth))
+            return original_write(pth, txt, **kw)
+
+        neight._sandbox_write_text = _maybe_denied
         window._autosave()
         for _ in range(200):
             neight.QApplication.processEvents()
-            if not window._autosave_in_progress:
+            if not window.saver.writing():
                 break
             time.sleep(0.01)
-        equal(window._autosave_in_progress, False,
-              "the failing autosave worker never reported back")
+        equal(window.saver.writing(), False,
+              "the refused autosave worker never reported back")
 
+        equal(exec_calls, [],
+              "a refused autosave still interrupted the user with a dialog")
+        check(window.saver.has_pending(),
+              "a refused write was not queued for another attempt")
         equal(window.editor.document().isModified(), True,
-              "a failed autosave left the document looking saved")
-        equal(window.autosave_enabled, False,
-              "autosave kept running after it failed")
-        equal(window._autosave_failure_reported, True,
-              "the autosave failure was not reported")
+              "a refused autosave left the document looking saved")
+        equal(window.autosave_enabled, True,
+              "autosave switched itself off after a refusal instead of retrying")
+        check("(not saved yet)" in window.windowTitle(),
+              f"the title does not say the file is behind: {window.windowTitle()!r}")
+        equal(doomed.read_bytes(), b"old",
+              "the refused write reached the target after all")
 
         app_dir = fake_home / "Library" / "Application Support" / "Neight"
         copies = sorted(app_dir.glob("unsaved-*"))
         equal(len(copies), 1,
-              f"expected exactly one failure copy, found {[c.name for c in copies]}")
+              f"expected exactly one emergency copy, found {[c.name for c in copies]}")
         equal(copies[0].read_text(encoding="utf-8"), CORPUS,
-              "the failure copy does not hold the document text")
-        equal(doomed.read_bytes(), b"old",
-              "the failed autosave wrote to the target after all")
+              "the emergency copy does not hold the document text")
 
-        # Closing a still-dirty window would raise the unsaved-changes prompt,
-        # which offscreen has nothing to dismiss it.  The assertions above are
-        # the point; the flag has served it.
+        # A second refusal must reuse that one copy rather than litter the
+        # folder the user can open from the File menu.
+        window.editor.document().setModified(True)
+        window.saver.flush()
+        equal(len(sorted(app_dir.glob("unsaved-*"))), 1,
+              "a second refusal created a second copy instead of refreshing one")
+
+        # Now let the write through, the way a restored grant would: the queued
+        # text lands, the queue empties, and the copy is cleaned up.
+        refuse[0] = False
+        check(window.saver.flush(), "the catch-up write did not land")
+        check(not window.saver.has_pending(), "the queue did not empty after catching up")
+        equal(doomed.read_text(encoding="utf-8"), CORPUS,
+              "the catch-up write did not write the document")
+        equal(sorted(app_dir.glob("unsaved-*")), [],
+              "the emergency copy outlived the save it was protecting")
+        check("(not saved yet)" not in window.windowTitle(),
+              "the title still says the file is behind after catching up")
+
         window.editor.document().setModified(False)
         window.close()
     finally:
@@ -402,15 +452,13 @@ def sandbox_qt_io() -> None:
         neight._macos_is_sandboxed = original
         neight.Path.home = original_home
 
-    # --- a manual save recovers from a withdrawn grant with no dialog -------
-    # No API lets a sandboxed app reacquire a withdrawn grant silently -- the
-    # system Save panel is the only door back -- but a manual save means the
-    # user is already at the keyboard, so recovery skips the explanatory
-    # dialog autosave still needs and goes straight to a Save panel pre-filled
-    # with the file's own name.  save_file() must then report the *recovered*
-    # outcome, not the first attempt's failure: _maybe_save_changes takes a
-    # False return as "cancelled" and would otherwise refuse to close a window
-    # whose document was, in fact, just saved.
+    # --- a refused manual save does not drag the user into a panel ----------
+    # The shipped behaviour was to open the Save panel on the user's behalf the
+    # moment a save was refused, on the reasoning that re-picking the file was
+    # the only way back.  It is not any more -- Neight recovers its own
+    # permission now -- and a panel that appears while somebody is typing is
+    # exactly the interruption this editor exists to avoid.  The question is
+    # asked once, at closing time, and nowhere else.
     fake_home = pathlib.Path(tempfile.mkdtemp())
     original_home = neight.Path.home
     original = neight._macos_is_sandboxed
@@ -420,27 +468,26 @@ def sandbox_qt_io() -> None:
     try:
         neight.Path.home = staticmethod(lambda: fake_home)
         neight._macos_is_sandboxed = lambda: True
-
         exec_calls = []
         neight.QMessageBox.exec = lambda self: (exec_calls.append(True), 0)[1]
 
         window = neight.Notepad(initial_file=None, restore_last_session=False)
-        target = workdir / "மீண்டுமீண்டும்.txt"
+        target = workdir / "\u0bae\u0bc0\u0ba3\u0bcd\u0b9f\u0bc1\u0bae\u0bc0\u0ba3\u0bcd\u0b9f\u0bc1\u0bae\u0bcd.txt"
         target.write_bytes(b"old")
         window.current_path = str(target)
         window._grant_path = str(target)
+        window.saver.configure(str(target), str(target))
         window.editor.setPlainText(CORPUS)
         window.editor.document().setModified(True)
 
-        denied_once = [True]
+        refuse = [True]
 
-        def _write_stub(pth, txt, **kw):
-            if denied_once[0]:
-                denied_once[0] = False
+        def _maybe_denied(pth, txt, **kw):
+            if refuse[0]:
                 raise PermissionError(1, "Operation not permitted", str(pth))
             return original_write(pth, txt, **kw)
 
-        neight._sandbox_write_text = _write_stub
+        neight._sandbox_write_text = _maybe_denied
 
         save_as_calls = []
 
@@ -450,18 +497,26 @@ def sandbox_qt_io() -> None:
 
         neight.QFileDialog.getSaveFileName = _fake_get_save
 
-        check(window.save_file(),
-              "a manual save did not report success after recovering via Save As")
-        equal(save_as_calls, [str(target)],
-              "the recovery panel was not pre-filled with the file's own path")
+        equal(window.save_file(), False,
+              "a refused manual save claimed the bytes were on the disk")
+        equal(save_as_calls, [],
+              "a refused manual save opened a Save panel in the user's face")
         equal(exec_calls, [],
-              "a modal dialog was shown before the recovery panel, "
-              "instead of going straight to it")
-        equal(target.read_bytes().decode("utf-8"), CORPUS,
-              "the recovered save did not write the document")
-        equal(window.editor.document().isModified(), False,
-              "the document still looked unsaved after the recovered save")
+              "a refused manual save interrupted the user with a dialog")
+        check(window.saver.has_pending(), "the refused manual save was not queued")
+        equal(target.read_bytes(), b"old", "the refused manual save wrote anyway")
 
+        # Closing is where it becomes a question -- and if the retry works at
+        # that moment, there is still nothing to ask.
+        refuse[0] = False
+        check(window._maybe_save_changes(),
+              "closing was refused even though the queued write could land")
+        equal(exec_calls, [],
+              "a dialog was shown at closing time for a write that then landed")
+        equal(target.read_text(encoding="utf-8"), CORPUS,
+              "the queued write did not land when the window closed")
+
+        window.editor.document().setModified(False)
         window.close()
     finally:
         neight.QMessageBox.exec = original_exec

@@ -20,6 +20,8 @@ import random
 import shutil
 import urllib.request
 import platform
+import base64
+import errno
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -46,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 # In Qt6/PySide6, QAction and QShortcut live in QtGui (moved from QtWidgets in Qt5)
 from PySide6.QtGui import QKeySequence, QPainter, QFont, QFontDatabase, QTextCursor, QTextBlockFormat, QAction, QShortcut, QColor, QPalette, QGuiApplication, QTextDocument, QDesktopServices, QIcon, QFileOpenEvent
-from PySide6.QtCore import Qt, QRect, QFile, QFileInfo, QIODevice, QTimer, Signal, QUrl, QRectF, QPoint, QPointF, QEvent, QLockFile
+from PySide6.QtCore import Qt, QRect, QFile, QFileInfo, QIODevice, QTimer, Signal, QUrl, QRectF, QPoint, QPointF, QEvent, QLockFile, QObject
 QT_LIB = "PySide6"
 
 # PDF print-support imports (optional — export features require QtPrintSupport)
@@ -992,6 +994,123 @@ def _sandbox_diag(message: str) -> None:
         pass
 
 
+# ----------------------------------------------------------
+# Telling a refusal apart from an accident
+# ----------------------------------------------------------
+# This reads like a detail and was the whole bug.  The write path decided "the
+# sandbox has withdrawn this grant" by comparing QFile.error() with
+# QFileDevice::PermissionsError -- and that comparison can never be true.  Qt's
+# FileError names the *operation* that failed, not the reason: a denied open()
+# is OpenError whatever errno sits behind it.  Verified directly against Qt 6 on
+# macOS, both ways a write can be refused:
+#
+#     chmod 400      -> EACCES -> QFile.error() == OpenError, 'Permission denied'
+#     chflags uchg   -> EPERM  -> QFile.error() == OpenError, 'Operation not permitted'
+#
+# EPERM is the errno a sandbox denial returns (the same fact that stops
+# QSaveFile's setDirectWriteFallback firing, noted in _sandbox_write_text).
+# Python's own open() raises PermissionError for both, carrying the errno.
+#
+# What that cost in the field, from one user's logs: 24 of 24 autosave failures
+# arrived as a plain OSError, so neither _report_save_failure nor
+# _on_autosave_failure ever took its "withdrawn grant" branch, and the only
+# recovery that works was never offered.  Hence: classify by errno, never by
+# Qt's enum.
+_DENIED_ERRNOS = frozenset((errno.EACCES, errno.EPERM))
+
+# Windows reports a file briefly held open by a sync client, the search indexer
+# or an antivirus scanner as ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION
+# (32) or ERROR_LOCK_VIOLATION (33).  Those are worth another go a moment
+# later; nothing in Neight used to try twice, so one unlucky millisecond was a
+# reported save failure.  That is the Windows half of this change.
+_WINDOWS_BUSY_WINERRORS = frozenset((5, 32, 33))
+_TRANSIENT_ERRNOS = frozenset((errno.EBUSY, errno.EAGAIN, errno.EINTR, errno.ETXTBSY))
+
+
+def _is_denied(exc: BaseException) -> bool:
+    """True when the system refused permission outright (EACCES / EPERM).
+
+    Deliberately false for every Windows error.  There, a read-only file and a
+    file held open for a moment by OneDrive both surface as PermissionError,
+    neither is a right being taken away, and routing either into the macOS
+    grant-recovery path is the regression 2026.087 had to undo.  Windows
+    failures are retried (see _is_transient) and otherwise reported with their
+    own error text.
+    """
+    if getattr(exc, "winerror", None) is not None:
+        return False
+    if isinstance(exc, PermissionError):
+        return True
+    return getattr(exc, "errno", None) in _DENIED_ERRNOS
+
+
+def _is_transient(exc: BaseException) -> bool:
+    """True when the identical operation is likely to succeed shortly.
+
+    A macOS sandbox denial is pointedly *not* transient: across 30 recorded
+    episodes a grant that had been refused once never worked again, so waiting
+    on one only delays the recovery that does work.
+    """
+    if getattr(exc, "errno", None) in _TRANSIENT_ERRNOS:
+        return True
+    if sys.platform == "win32":
+        return getattr(exc, "winerror", None) in _WINDOWS_BUSY_WINERRORS
+    return False
+
+
+def _retry_briefly(operation, *, attempts: int = 6, first_delay: float = 0.05,
+                   on_retry=None):
+    """Run ``operation``, trying again while it fails for a passing reason.
+
+    Delays double from ``first_delay`` with a little jitter, so six attempts
+    span roughly a second and a half: long enough to outlast an antivirus scan
+    or a sync client's handle, short enough that a manual save still feels
+    immediate.  Anything that is not transient is re-raised at once -- there is
+    no sense sleeping on a full disk or on a withdrawn grant.
+
+    ``on_retry(attempt, exc)`` is called before each wait, for the log.
+    """
+    delay = first_delay
+    for attempt in range(1, attempts + 1):
+        try:
+            return operation()
+        except OSError as exc:
+            if attempt == attempts or not _is_transient(exc):
+                raise
+            if on_retry is not None:
+                try:
+                    on_retry(attempt, exc)
+                except Exception:
+                    pass
+            time.sleep(delay * (1.0 + random.random() * 0.25))
+            delay *= 2
+
+
+# Where a retried write reports itself.  The module-level writers cannot reach
+# a window, and a retry that leaves no trace is how a filesystem that is slowly
+# going wrong stays invisible until it loses something -- so the window installs
+# its own logger here at startup and the note lands in the always-on autosave
+# log, next to the saves it explains.
+_retry_logger = None
+
+
+def _set_retry_logger(hook) -> None:
+    global _retry_logger
+    _retry_logger = hook
+
+
+def _retry_note(attempt: int, exc: BaseException) -> None:
+    """Record that a write is being tried again."""
+    message = f"RETRY: attempt {attempt} hit {exc!r}; waiting, then trying again"
+    _sandbox_diag(message)
+    hook = _retry_logger
+    if hook is not None:
+        try:
+            hook(message)
+        except Exception:
+            pass
+
+
 def _sandbox_read_bytes(path) -> bytes:
     """Read a user-picked file through Qt so its sandbox grant applies.
 
@@ -1018,7 +1137,44 @@ def _sandbox_read_bytes(path) -> bytes:
     return raw
 
 
-def _sandbox_write_text(path, text: str, should_commit=None, route=None) -> bool:
+def _qt_access_lost(path) -> bool:
+    """True when Qt can no longer even open ``path`` for reading.
+
+    This exists to classify a write that failed *after* a successful open.  Qt
+    reports which operation failed and not why, and inside the sandbox a POSIX
+    probe is worthless -- plain open() is denied for a perfectly writable file
+    whenever Qt is the one holding the grant, which is the premise of this
+    whole section.  So the question has to be asked through the same engine the
+    write went through: can this process still open the file at all?
+    """
+    probe = QFile(str(path))
+    if probe.open(QIODevice.OpenModeFlag.ReadOnly):
+        probe.close()
+        return False
+    return True
+
+
+def _sandbox_try_revive(revive, path) -> bool:
+    """Give ``revive`` one chance to restore access, never raising.
+
+    A recovery attempt that throws must not replace the save failure it was
+    meant to fix: the caller still has an honest exception to report, and a
+    broken recovery path belongs in the log as a bug to find, not on screen as
+    a crash.
+    """
+    try:
+        restored = bool(revive())
+    except Exception as exc:
+        _sandbox_diag(f"save: revive raised for {path} ({exc!r})")
+        return False
+    _sandbox_diag(
+        f"save: revive {'restored access' if restored else 'could not help'} for {path}"
+    )
+    return restored
+
+
+def _sandbox_write_text(path, text: str, should_commit=None, route=None,
+                        revive=None) -> bool:
     """Write a user file through Qt so its sandbox grant applies.
 
     The sandboxed counterpart of _atomic_write_text, with the same contract:
@@ -1059,10 +1215,22 @@ def _sandbox_write_text(path, text: str, should_commit=None, route=None) -> bool
     produces on macOS, where newline=None translates nothing.
 
     ``route`` is an optional list the chosen door is appended to -- "qfile",
-    "python-fallback", "superseded", or "denied (...)".  Callers own the list,
-    so nothing is shared between the UI thread and the autosave worker; it
-    exists so a save failure in the field can be told apart from a bookmark
-    that resolved but a write that failed for an ordinary reason.
+    "qfile-revived", "python-fallback", "superseded", or "denied (...)".
+    Callers own the list, so nothing is shared between the UI thread and the
+    autosave worker; it exists so a save failure in the field can be told apart
+    from a bookmark that resolved but a write that failed for an ordinary
+    reason.
+
+    ``revive``, when given, is called once if the write is refused and may try
+    to restore this process's access to ``path`` -- by resolving Neight's own
+    security-scoped bookmark, which needs no panel and no user present.  It
+    returns True when it believes access is back, and the write is attempted
+    once more.  This is what makes a denial recoverable without interrupting
+    anybody; see _SandboxGrants.
+
+    A refusal raises PermissionError and anything else raises OSError, decided
+    by errno and never by Qt's FileError -- see the section comment above
+    _DENIED_ERRNOS for why that distinction is the entire bug this fixes.
     """
     def _route(name: str) -> None:
         if route is not None:
@@ -1073,66 +1241,76 @@ def _sandbox_write_text(path, text: str, should_commit=None, route=None) -> bool
         return False
 
     payload = text.encode("utf-8")
-    qfile = QFile(str(path))
-    mode = QIODevice.OpenModeFlag.WriteOnly | QIODevice.OpenModeFlag.Truncate
-    if not qfile.open(mode):
-        error = qfile.errorString()
-        denied = qfile.error() == QFile.FileError.PermissionsError
-        _sandbox_diag(f"save: QFile open FAILED for {path} ({error})")
-        # A file delivered by Finder "Open With" carries a process-wide grant
-        # that POSIX open() honours directly, without any bookmark for Qt's
-        # engine to redeem.  Costs nothing when the Qt path works.
-        try:
-            with open(str(path), "w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
-                handle.flush()
-                os.fsync(handle.fileno())
-        except OSError as exc:
-            _sandbox_diag(f"save: python fallback FAILED for {path} ({exc})")
-            _route(f"denied ({error})")
-            if denied:
-                raise PermissionError(1, error, str(path))
-            raise OSError(f"{error}: {path}")
-        _sandbox_diag(f"save: python fallback ok for {path} ({len(payload)} bytes)")
-        _route("python-fallback")
-        return True
+    revived = False
 
-    try:
-        offset = 0
-        while offset < len(payload):
-            # QIODevice.write can be short; the loop almost always runs once.
-            written = qfile.write(payload[offset:])
-            if written <= 0:
-                error = qfile.errorString()
-                denied = qfile.error() == QFile.FileError.PermissionsError
-                _sandbox_diag(f"save: QFile write FAILED for {path} ({error})")
-                if denied:
-                    raise PermissionError(1, error, str(path))
-                raise OSError(f"{error}: {path}")
-            offset += written
-        if not qfile.flush():
+    while True:
+        qfile = QFile(str(path))
+        mode = QIODevice.OpenModeFlag.WriteOnly | QIODevice.OpenModeFlag.Truncate
+        if not qfile.open(mode):
             error = qfile.errorString()
-            denied = qfile.error() == QFile.FileError.PermissionsError
-            _sandbox_diag(f"save: QFile flush FAILED for {path} ({error})")
-            if denied:
-                raise PermissionError(1, error, str(path))
+            _sandbox_diag(f"save: QFile open FAILED for {path} ({error})")
+            # A file delivered by Finder "Open With" carries a process-wide
+            # grant that POSIX open() honours directly, without any bookmark
+            # for Qt's engine to redeem.  Costs nothing when the Qt path works
+            # -- and its exception is the only thing in reach that carries an
+            # errno, so it is also how the refusal gets classified.
+            try:
+                with open(str(path), "w", encoding="utf-8", newline="") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except OSError as exc:
+                _sandbox_diag(f"save: python fallback FAILED for {path} ({exc})")
+                if _is_denied(exc) and revive is not None and not revived:
+                    revived = True
+                    if _sandbox_try_revive(revive, path):
+                        continue
+                _route(f"denied ({error})")
+                if _is_denied(exc):
+                    raise PermissionError(exc.errno or errno.EPERM, error, str(path))
+                raise OSError(f"{error}: {path}")
+            _sandbox_diag(f"save: python fallback ok for {path} ({len(payload)} bytes)")
+            _route("python-fallback")
+            return True
+
+        # The open succeeded, so a failure from here on cannot be classified by
+        # the fallback's errno.  Record which stage failed, let the handle
+        # close, and only then ask the engine whether any access survives --
+        # the probe is meaningless while this process still holds the file open.
+        stage = ""
+        error = ""
+        try:
+            offset = 0
+            while offset < len(payload):
+                # QIODevice.write can be short; the loop almost always runs once.
+                written = qfile.write(payload[offset:])
+                if written <= 0:
+                    stage, error = "write", qfile.errorString()
+                    break
+                offset += written
+            if not stage and not qfile.flush():
+                stage, error = "flush", qfile.errorString()
+        finally:
+            # close() flushes but swallows the error, so the check below is the
+            # one that can see a write that failed on the way out.
+            qfile.close()
+        if not stage and qfile.error() != QFile.FileError.NoError:
+            stage, error = "close", qfile.errorString()
+
+        if stage:
+            _sandbox_diag(f"save: QFile {stage} FAILED for {path} ({error})")
+            if _qt_access_lost(path):
+                if revive is not None and not revived:
+                    revived = True
+                    if _sandbox_try_revive(revive, path):
+                        continue
+                _route(f"denied ({error})")
+                raise PermissionError(errno.EPERM, error, str(path))
             raise OSError(f"{error}: {path}")
-    finally:
-        # close() flushes but swallows the error, so the check below is the
-        # one that can see a write that failed on the way out.
-        qfile.close()
 
-    if qfile.error() != QFile.FileError.NoError:
-        error = qfile.errorString()
-        denied = qfile.error() == QFile.FileError.PermissionsError
-        _sandbox_diag(f"save: QFile close FAILED for {path} ({error})")
-        if denied:
-            raise PermissionError(1, error, str(path))
-        raise OSError(f"{error}: {path}")
-
-    _sandbox_diag(f"save: QFile ok for {path} ({len(payload)} bytes)")
-    _route("qfile")
-    return True
+        _sandbox_diag(f"save: QFile ok for {path} ({len(payload)} bytes)")
+        _route("qfile-revived" if revived else "qfile")
+        return True
 
 
 # Handles kept alive across an external open; see _sandbox_open_externally.
@@ -1189,6 +1367,697 @@ def _sandbox_open_externally(path) -> bool:
     opened = QDesktopServices.openUrl(url)
     _sandbox_diag(f"open-external: openUrl returned {opened} for {path}")
     return opened
+
+
+# ----------------------------------------------------------
+# macOS App Sandbox — keeping access alive, and making it durable
+# ----------------------------------------------------------
+# The section above gets a user's file open.  Keeping it writable turned out to
+# be a separate problem, and this is it.
+#
+# What one user's logs showed across three months and 631 recorded sandboxed
+# writes (584 fine, 47 refused):
+#
+#   * Every refusal was a file under ~/Library/CloudStorage -- OneDrive or
+#     Dropbox.  Not one of the 72 writes to ordinary local folders was ever
+#     refused.
+#   * When a grant died it had served exactly one write.  Thirty episodes,
+#     thirty times exactly one, a median of 109 seconds after that write.
+#   * It never came back on its own.  In thirty episodes, not one later write
+#     on the same grant succeeded; only re-picking the file through a panel
+#     helped.  Retrying on a timer -- the obvious fix -- would have failed
+#     thirty times out of thirty.
+#   * The file was not being replaced underneath us: an inode probe in the same
+#     OneDrive folder held its identity across the sync that follows a write.
+#
+# So it is the access check that fails, not the file.  Those folders are File
+# Provider volumes, and once the provider has reconciled an item the bookmark
+# Qt holds no longer resolves for it.  Qt's security-scoped file engine
+# resolves, starts access, performs one operation and stops again -- on every
+# single write -- so the first save after a sync is the one that gets EPERM.
+#
+# Two things follow, and both live here:
+#
+#   * **Keep the access live.**  While a QFile is open, Qt has started the
+#     scoped access and this process holds it, so a write that never has to
+#     re-resolve a bookmark cannot be refused for failing to.  Neight already
+#     depends on exactly this to hand a file to LaunchServices
+#     (_sandbox_open_externally), where it fixed a real, reported failure.  So
+#     every open document keeps one read-only handle open for as long as it is
+#     open: an *access pin*.  Read-only on purpose -- it costs nothing, it
+#     keeps the grant awake, and it does not make the sync client treat the
+#     file as busy the way a held write handle would.
+#
+#   * **Make the access durable.**  A pin dies with the process, and Qt's
+#     bookmark store is not something Neight can inspect or repair.  A folder
+#     the user picks once, remembered as Neight's *own* app-scoped
+#     security-scoped bookmark, outlives both: it covers every file inside it,
+#     including ones the provider has re-identified and ones that do not exist
+#     yet, and it brings back write-temp-then-rename -- so saves in that folder
+#     become atomic again, which the sandbox otherwise forbids.
+#
+# The 2026.086 attempt at the second half failed for one reason: it tried to
+# mint a bookmark with no live access, because Qt had already consumed the
+# panel's grant.  Here a folder is minted the instant the panel returns, and a
+# file while its pin holds access open -- the window that attempt never had.
+#
+# None of this is reachable off the sandboxed build: every entry point returns
+# a benign default on Windows, Linux and the direct macOS download.
+
+_CF_PATH_STYLE_POSIX = 0
+_CF_STRING_ENCODING_UTF8 = 0x08000100
+# CFURLBookmarkCreationOptions and CFURLBookmarkResolutionOptions, from CFURL.h.
+_CF_BOOKMARK_CREATE_SECURITY_SCOPE = 1 << 11
+_CF_BOOKMARK_RESOLVE_WITHOUT_UI = 1 << 8
+_CF_BOOKMARK_RESOLVE_WITHOUT_MOUNTING = 1 << 9
+_CF_BOOKMARK_RESOLVE_SECURITY_SCOPE = 1 << 10
+
+_cf_library = None
+
+
+def _cf():
+    """CoreFoundation with the CFURL bookmark calls declared, or None.
+
+    ctypes rather than a new dependency, in the style _macos_default_handler
+    already established here.  Declared once and cached.  Any failure means
+    "no durable grants" and never a crash: every caller treats None as "fall
+    back to whatever Qt can do on its own".
+    """
+    global _cf_library
+    if _cf_library is None:
+        if sys.platform != "darwin":
+            _cf_library = False
+            return None
+        try:
+            cf = ctypes.CDLL(
+                "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+            )
+            cf.CFRelease.argtypes = [ctypes.c_void_p]
+            cf.CFRelease.restype = None
+            cf.CFStringCreateWithCString.argtypes = [
+                ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+            cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+            cf.CFStringGetCString.argtypes = [
+                ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+            cf.CFStringGetCString.restype = ctypes.c_ubyte
+            cf.CFURLCreateWithFileSystemPath.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long, ctypes.c_ubyte]
+            cf.CFURLCreateWithFileSystemPath.restype = ctypes.c_void_p
+            cf.CFURLCopyFileSystemPath.argtypes = [ctypes.c_void_p, ctypes.c_long]
+            cf.CFURLCopyFileSystemPath.restype = ctypes.c_void_p
+            cf.CFURLCreateBookmarkData.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong,
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            cf.CFURLCreateBookmarkData.restype = ctypes.c_void_p
+            cf.CFURLCreateByResolvingBookmarkData.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.POINTER(ctypes.c_ubyte),
+                ctypes.POINTER(ctypes.c_void_p)]
+            cf.CFURLCreateByResolvingBookmarkData.restype = ctypes.c_void_p
+            cf.CFURLStartAccessingSecurityScopedResource.argtypes = [ctypes.c_void_p]
+            cf.CFURLStartAccessingSecurityScopedResource.restype = ctypes.c_ubyte
+            cf.CFURLStopAccessingSecurityScopedResource.argtypes = [ctypes.c_void_p]
+            cf.CFURLStopAccessingSecurityScopedResource.restype = None
+            cf.CFDataCreate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long]
+            cf.CFDataCreate.restype = ctypes.c_void_p
+            cf.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+            cf.CFDataGetBytePtr.restype = ctypes.c_void_p
+            cf.CFDataGetLength.argtypes = [ctypes.c_void_p]
+            cf.CFDataGetLength.restype = ctypes.c_long
+            _cf_library = cf
+        except Exception as exc:
+            _sandbox_diag(f"grants: CoreFoundation unavailable ({exc!r})")
+            _cf_library = False
+    return _cf_library or None
+
+
+def _cf_make_url(path, is_directory: bool):
+    """A CFURLRef for ``path``, or None.  The caller releases it."""
+    cf = _cf()
+    if cf is None:
+        return None
+    text = None
+    try:
+        text = cf.CFStringCreateWithCString(
+            None, str(path).encode("utf-8"), _CF_STRING_ENCODING_UTF8)
+        if not text:
+            return None
+        return cf.CFURLCreateWithFileSystemPath(
+            None, ctypes.c_void_p(text), _CF_PATH_STYLE_POSIX,
+            ctypes.c_ubyte(1 if is_directory else 0))
+    except Exception:
+        return None
+    finally:
+        if text:
+            try:
+                cf.CFRelease(ctypes.c_void_p(text))
+            except Exception:
+                pass
+
+
+def _cf_url_path(url) -> Optional[str]:
+    """The POSIX path a CFURLRef points at."""
+    cf = _cf()
+    if cf is None or not url:
+        return None
+    text = None
+    try:
+        text = cf.CFURLCopyFileSystemPath(ctypes.c_void_p(url), _CF_PATH_STYLE_POSIX)
+        if not text:
+            return None
+        buffer = ctypes.create_string_buffer(4096)
+        if not cf.CFStringGetCString(
+                ctypes.c_void_p(text), buffer, len(buffer), _CF_STRING_ENCODING_UTF8):
+            return None
+        return buffer.value.decode("utf-8", "replace")
+    except Exception:
+        return None
+    finally:
+        if text:
+            try:
+                cf.CFRelease(ctypes.c_void_p(text))
+            except Exception:
+                pass
+
+
+def _macos_bookmark_create(path, is_directory: bool) -> Optional[bytes]:
+    """Mint an app-scoped security-scoped bookmark for ``path``.
+
+    Requires this process to have live access to ``path`` right now -- which
+    is the one condition the 2026.086 attempt could not meet.  Returns the
+    bookmark bytes, or None when macOS will not vend one (no access, no
+    entitlement, not sandboxed, or an unsigned build).
+    """
+    cf = _cf()
+    if cf is None:
+        return None
+    url = _cf_make_url(path, is_directory)
+    if not url:
+        return None
+    error = ctypes.c_void_p()
+    data = None
+    try:
+        data = cf.CFURLCreateBookmarkData(
+            None, ctypes.c_void_p(url), _CF_BOOKMARK_CREATE_SECURITY_SCOPE,
+            None, None, ctypes.byref(error))
+        if not data:
+            _sandbox_diag(f"grants: no bookmark vended for {path}")
+            return None
+        length = cf.CFDataGetLength(ctypes.c_void_p(data))
+        pointer = cf.CFDataGetBytePtr(ctypes.c_void_p(data))
+        if not pointer or length <= 0:
+            return None
+        return ctypes.string_at(pointer, length)
+    except Exception as exc:
+        _sandbox_diag(f"grants: bookmark creation raised for {path} ({exc!r})")
+        return None
+    finally:
+        for ref in (data, error.value, url):
+            if ref:
+                try:
+                    cf.CFRelease(ctypes.c_void_p(ref))
+                except Exception:
+                    pass
+
+
+class _ScopedAccess:
+    """A resolved security-scoped URL whose access has been started.
+
+    Access must be started on the URL the bookmark *resolved to*.  A URL built
+    afresh from the same path string is a different object as far as
+    CFURLStartAccessingSecurityScopedResource is concerned, and starting access
+    on one of those quietly does nothing at all -- which is the kind of failure
+    that looks like it works.  So the CFURLRef is held here for exactly as long
+    as the access is meant to last, and that is why this is an object rather
+    than a function.
+    """
+
+    def __init__(self, url, path: str, stale: bool):
+        self._url = url
+        self.path = path
+        self.stale = stale
+        self.started = False
+
+    def start(self) -> bool:
+        cf = _cf()
+        if cf is None or not self._url or self.started:
+            return self.started
+        try:
+            self.started = bool(cf.CFURLStartAccessingSecurityScopedResource(
+                ctypes.c_void_p(self._url)))
+        except Exception:
+            self.started = False
+        return self.started
+
+    def stop(self) -> None:
+        cf = _cf()
+        if cf is None or not self._url:
+            return
+        try:
+            if self.started:
+                cf.CFURLStopAccessingSecurityScopedResource(ctypes.c_void_p(self._url))
+            cf.CFRelease(ctypes.c_void_p(self._url))
+        except Exception:
+            pass
+        self.started = False
+        self._url = None
+
+
+def _macos_bookmark_resolve(bookmark: bytes) -> Optional[_ScopedAccess]:
+    """Resolve a stored bookmark back into a startable scoped URL."""
+    cf = _cf()
+    if cf is None or not bookmark:
+        return None
+    data = None
+    error = ctypes.c_void_p()
+    stale = ctypes.c_ubyte(0)
+    try:
+        data = cf.CFDataCreate(None, bookmark, len(bookmark))
+        if not data:
+            return None
+        url = cf.CFURLCreateByResolvingBookmarkData(
+            None, ctypes.c_void_p(data),
+            _CF_BOOKMARK_RESOLVE_SECURITY_SCOPE | _CF_BOOKMARK_RESOLVE_WITHOUT_UI
+            | _CF_BOOKMARK_RESOLVE_WITHOUT_MOUNTING,
+            None, None, ctypes.byref(stale), ctypes.byref(error))
+        if not url:
+            return None
+        return _ScopedAccess(url, _cf_url_path(url) or "", bool(stale.value))
+    except Exception as exc:
+        _sandbox_diag(f"grants: bookmark resolution raised ({exc!r})")
+        return None
+    finally:
+        for ref in (data, error.value):
+            if ref:
+                try:
+                    cf.CFRelease(ctypes.c_void_p(ref))
+                except Exception:
+                    pass
+
+
+def _is_within(child, parent) -> bool:
+    """True when ``child`` is ``parent`` itself or sits inside it.
+
+    Compared on normalised strings with a separator guard, so /Users/x/Docs
+    does not appear to contain /Users/x/Documents.
+    """
+    try:
+        parent_text = os.path.normpath(str(parent))
+        child_text = os.path.normpath(str(child))
+    except Exception:
+        return False
+    if child_text == parent_text:
+        return True
+    return child_text.startswith(parent_text.rstrip(os.sep) + os.sep)
+
+
+class _SandboxGrants:
+    """Neight's own record of what it may write, and for how long.
+
+    Three kinds of access, in the order the writer prefers them:
+
+      1. **A folder the user granted.**  Durable across launches, covers files
+         that do not exist yet, and -- because the directory itself is
+         writable -- lets the save go back to write-temp-then-rename, so it is
+         atomic again.  This is the only kind that makes the failure
+         structurally impossible rather than merely unlikely.
+      2. **An access pin.**  One read-only handle held open for as long as a
+         document is open, which keeps Qt's scoped access live so no save has
+         to re-resolve a bookmark.  Lasts for the session.
+      3. **Neight's own file bookmark**, minted while a pin held access.  Does
+         not help while access is healthy; it is what a refused write is
+         answered with, since resolving it needs no panel and nobody present.
+
+    The store lives beside the settings file rather than inside it: one file
+    per bookmark set, written atomically, and never entangled with the
+    cross-process settings merge.  Off the sandbox every method here is inert.
+    """
+
+    _MAX_REMEMBERED_FILES = 64
+
+    def __init__(self):
+        self._store: Optional[Path] = None
+        self._logger = None
+        self._folders: list = []        # [{path, bookmark, access, verified, note}]
+        self._files: dict = {}          # grant path -> {bookmark, seen}
+        self._pins: dict = {}           # grant path -> open QFile
+        self._revivals: dict = {}       # grant path -> _ScopedAccess
+        self._loaded = False
+
+    # -- plumbing ----------------------------------------------------------
+    def attach(self, store: Path, logger=None) -> None:
+        """Point the registry at its file and at the window's log."""
+        self._store = store
+        self._logger = logger
+
+    def _log(self, message: str) -> None:
+        _sandbox_diag(message)
+        if self._logger is not None:
+            try:
+                self._logger(message)
+            except Exception:
+                pass
+
+    def active(self) -> bool:
+        return _macos_is_sandboxed()
+
+    def load(self) -> None:
+        """Read the store and bring every remembered folder back to life."""
+        if self._loaded or not self.active() or self._store is None:
+            return
+        self._loaded = True
+        try:
+            raw = json.loads(self._store.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except Exception as exc:
+            self._log(f"GRANTS: store unreadable ({exc!r})")
+            return
+        for entry in raw.get("folders", []) if isinstance(raw, dict) else []:
+            try:
+                path = entry["path"]
+                bookmark = base64.b64decode(entry["bookmark"])
+            except Exception:
+                continue
+            self._folders.append(
+                {"path": path, "bookmark": bookmark, "access": None,
+                 "verified": False, "note": "not activated yet"})
+        for entry in raw.get("files", []) if isinstance(raw, dict) else []:
+            try:
+                self._files[entry["path"]] = {
+                    "bookmark": base64.b64decode(entry["bookmark"]),
+                    "seen": float(entry.get("seen", 0.0)),
+                }
+            except Exception:
+                continue
+        self.activate_folders()
+
+    def _save(self) -> None:
+        if self._store is None:
+            return
+        # Keep only the most recently useful file bookmarks: one per file ever
+        # opened would grow without limit, and an old one is worth little.
+        files = sorted(self._files.items(), key=lambda kv: kv[1]["seen"], reverse=True)
+        files = files[: self._MAX_REMEMBERED_FILES]
+        self._files = dict(files)
+        payload = {
+            "folders": [
+                {"path": f["path"],
+                 "bookmark": base64.b64encode(f["bookmark"]).decode("ascii")}
+                for f in self._folders if f.get("bookmark")
+            ],
+            "files": [
+                {"path": path,
+                 "bookmark": base64.b64encode(info["bookmark"]).decode("ascii"),
+                 "seen": info["seen"]}
+                for path, info in files
+            ],
+        }
+        try:
+            _atomic_write_text(self._store, json.dumps(payload, indent=2))
+        except Exception as exc:
+            self._log(f"GRANTS: store could not be written ({exc!r})")
+
+    # -- folders -----------------------------------------------------------
+    def activate_folders(self) -> None:
+        """Resolve and start access for every remembered folder.
+
+        Each one is then *proved* by creating and removing a probe file.  A
+        bookmark that resolves but does not actually permit a write would
+        otherwise send every save down the atomic path and fail it -- worse
+        than never having had the folder at all.
+        """
+        if not self.active():
+            return
+        for folder in self._folders:
+            if folder.get("verified"):
+                continue
+            access = _macos_bookmark_resolve(folder["bookmark"])
+            if access is None:
+                folder["note"] = "bookmark did not resolve"
+                self._log(f"GRANTS: folder bookmark did not resolve for {folder['path']!r}")
+                continue
+            if not access.start():
+                folder["note"] = "access could not be started"
+                access.stop()
+                self._log(f"GRANTS: folder access refused for {folder['path']!r}")
+                continue
+            folder["access"] = access
+            if access.path and access.path != folder["path"]:
+                # Bookmarks follow a folder that was renamed or moved, which is
+                # the whole point of using one; record where it went.
+                self._log(f"GRANTS: folder moved {folder['path']!r} -> {access.path!r}")
+                folder["path"] = access.path
+            if self._probe_writable(folder["path"]):
+                folder["verified"] = True
+                folder["note"] = "stale bookmark, refreshed" if access.stale else "live"
+                if access.stale:
+                    refreshed = _macos_bookmark_create(folder["path"], True)
+                    if refreshed:
+                        folder["bookmark"] = refreshed
+                self._log(f"GRANTS: folder live {folder['path']!r}")
+            else:
+                folder["note"] = "resolved but not writable"
+                self._log(f"GRANTS: folder not writable {folder['path']!r}")
+
+    def _probe_writable(self, folder) -> bool:
+        """Can this process create a file in ``folder`` right now?"""
+        probe = Path(folder) / f".neight-access-probe-{os.getpid()}"
+        try:
+            with open(probe, "w", encoding="utf-8") as handle:
+                handle.write("")
+            return True
+        except OSError:
+            return False
+        finally:
+            try:
+                probe.unlink()
+            except OSError:
+                pass
+
+    def remember_folder(self, folder) -> tuple:
+        """Record a folder the user has just granted through a panel.
+
+        Called while the grant is live, which is the only moment macOS will
+        vend a bookmark for it.  Returns (ok, human-readable reason).
+        """
+        if not self.active():
+            return False, "Folder access is only needed in the Mac App Store build."
+        folder = str(Path(folder))
+        for existing in self._folders:
+            if _is_within(folder, existing["path"]) and existing.get("verified"):
+                return True, f"Already covered by {existing['path']}"
+        bookmark = _macos_bookmark_create(folder, True)
+        if not bookmark:
+            self._log(f"GRANTS: macOS would not vend a folder bookmark for {folder!r}")
+            return False, ("macOS did not provide a lasting permission for this "
+                           "folder. Saving still works for this session.")
+        entry = {"path": folder, "bookmark": bookmark, "access": None,
+                 "verified": False, "note": "new"}
+        # Drop any remembered folder this one now contains, so the list stays
+        # the short list of roots the user actually chose.
+        self._folders = [f for f in self._folders if not _is_within(f["path"], folder)]
+        self._folders.append(entry)
+        self.activate_folders()
+        self._save()
+        if entry.get("verified"):
+            return True, "Neight can now always save in this folder."
+        return False, (entry.get("note") or "The folder could not be verified.")
+
+    def forget_folder(self, folder) -> None:
+        kept = []
+        for entry in self._folders:
+            if os.path.normpath(entry["path"]) == os.path.normpath(str(folder)):
+                access = entry.get("access")
+                if access is not None:
+                    access.stop()
+                continue
+            kept.append(entry)
+        self._folders = kept
+        self._save()
+
+    def folders(self) -> list:
+        """The remembered folders, for Settings and Debug Info."""
+        return [{"path": f["path"], "verified": bool(f.get("verified")),
+                 "note": f.get("note", "")} for f in self._folders]
+
+    def writable_folder_for(self, path) -> Optional[str]:
+        """The granted folder that covers ``path``, if one is proven writable.
+
+        Longest match wins, so a specific grant inside a broad one is used.
+        """
+        if not self.active():
+            return None
+        best = None
+        for folder in self._folders:
+            if not folder.get("verified"):
+                continue
+            if _is_within(path, folder["path"]):
+                if best is None or len(folder["path"]) > len(best):
+                    best = folder["path"]
+        return best
+
+    # -- pins and file bookmarks -------------------------------------------
+    def pin(self, grant_path) -> bool:
+        """Hold a read-only handle open so Qt's scoped access stays live.
+
+        This is the cheap half of the fix and the one that addresses the
+        observed failure directly: every refusal in the logs happened at an
+        open(), and a pinned file never has to open from cold again.
+        """
+        if not self.active() or not grant_path:
+            return False
+        key = str(grant_path)
+        if key in self._pins:
+            return True
+        handle = QFile(key)
+        if not handle.open(QIODevice.OpenModeFlag.ReadOnly):
+            self._log(f"GRANTS: could not pin access for {key!r} "
+                      f"({handle.errorString()})")
+            return False
+        self._pins[key] = handle
+        # Access is live right now, so this is the moment a durable bookmark
+        # for the file itself can be minted -- the one thing a later refusal
+        # can be answered with when nobody is at the keyboard.
+        if key not in self._files:
+            bookmark = _macos_bookmark_create(key, False)
+            if bookmark:
+                self._files[key] = {"bookmark": bookmark, "seen": time.time()}
+                self._save()
+        else:
+            self._files[key]["seen"] = time.time()
+        return True
+
+    def pinned(self, grant_path) -> bool:
+        return str(grant_path) in self._pins
+
+    def unpin(self, grant_path) -> None:
+        """Release the pin on one file.  A falsy path is simply nothing to do.
+
+        Deliberately not "release everything when called with nothing": the
+        callers pass a path that is often None (a document that was never
+        saved), and a convenience default there would quietly drop every other
+        document's access.
+        """
+        if not grant_path:
+            return
+        self._release([str(grant_path)])
+
+    def unpin_all(self) -> None:
+        """Release every pin; for shutdown."""
+        self._release(list(self._pins))
+
+    def _release(self, keys) -> None:
+        for key in keys:
+            handle = self._pins.pop(key, None)
+            if handle is not None:
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+            access = self._revivals.pop(key, None)
+            if access is not None:
+                access.stop()
+
+    def revive_file(self, grant_path) -> bool:
+        """Try to get this process's access to ``grant_path`` back, silently.
+
+        No panel, no dialog, nobody present: resolve Neight's own bookmark for
+        the file and start the access it carries.  This is what turns a refused
+        save from "ask the user to re-pick the file" into something the retry
+        can simply do again.
+        """
+        if not self.active() or not grant_path:
+            return False
+        key = str(grant_path)
+        if self.writable_folder_for(key):
+            # A granted folder already covers it; the caller's next attempt
+            # will go down the atomic path and never touch a file bookmark.
+            return True
+        info = self._files.get(key)
+        if not info:
+            return False
+        previous = self._revivals.pop(key, None)
+        if previous is not None:
+            previous.stop()
+        access = _macos_bookmark_resolve(info["bookmark"])
+        if access is None or not access.start():
+            if access is not None:
+                access.stop()
+            self._log(f"GRANTS: file bookmark could not restore access for {key!r}")
+            return False
+        self._revivals[key] = access
+        info["seen"] = time.time()
+        if access.stale:
+            refreshed = _macos_bookmark_create(key, False)
+            if refreshed:
+                info["bookmark"] = refreshed
+                self._save()
+        self._log(f"GRANTS: access restored from Neight's own bookmark for {key!r}")
+        return True
+
+    def describe(self) -> list:
+        """Lines for Help > Debug Info."""
+        if not self.active():
+            return ["Sandbox grants: not applicable to this build"]
+        lines = [f"CoreFoundation bookmarks: {'available' if _cf() else 'unavailable'}"]
+        if not self._folders:
+            lines.append("Writing folders: none granted yet")
+        for folder in self._folders:
+            state = "live" if folder.get("verified") else "not usable"
+            lines.append(f"Writing folder: {folder['path']} — {state}"
+                         f"{' (' + folder['note'] + ')' if folder.get('note') else ''}")
+        lines.append(f"Remembered file permissions: {len(self._files)}")
+        lines.append(f"Access pins held now: {len(self._pins)}")
+        return lines
+
+
+# One registry per process; every window is its own process (see new_window).
+_sandbox_grants = _SandboxGrants()
+
+
+def _write_user_text(path, text: str, *, grant_path=None, should_commit=None,
+                     route=None) -> bool:
+    """Write ``text`` to a user's file as durably as this platform allows.
+
+    One door for every save in the application, so manual saves, autosaves and
+    queued retries cannot drift apart in their behaviour the way they had.
+    Strategies, in order:
+
+      1. **A granted folder** (sandboxed macOS only): the directory is
+         writable, so this is the ordinary atomic write -- temp file, fsync,
+         rename -- and the sandbox's "saves are not atomic" compromise does
+         not apply.
+      2. **Qt**, for a file whose grant Qt holds, with Neight's own bookmark
+         behind it to answer a refusal.  Not atomic; the sandbox forbids
+         creating the sibling temp file a rename needs.
+      3. **Plain POSIX**, which is every other platform and build, unchanged:
+         temp file, fsync, atomic rename, now with the retries that a sync
+         client or a virus scanner holding the target for a moment needs.
+
+    ``should_commit`` is honoured by all three: it is consulted as late as the
+    strategy allows, so a snapshot a newer save has superseded is dropped
+    rather than written over newer bytes.
+    """
+    def _note(name: str) -> None:
+        if route is not None:
+            route.append(name)
+
+    target = Path(path)
+    if _macos_is_sandboxed():
+        folder = _sandbox_grants.writable_folder_for(target)
+        if folder:
+            committed = _atomic_write_text(target, text, should_commit=should_commit)
+            _note("folder-grant" if committed else "superseded")
+            return committed
+        io_path = str(grant_path) if grant_path else str(path)
+        return _sandbox_write_text(
+            io_path, text, should_commit=should_commit, route=route,
+            revive=lambda: _sandbox_grants.revive_file(io_path),
+        )
+    committed = _atomic_write_text(target, text, should_commit=should_commit)
+    _note("atomic" if committed else "superseded")
+    return committed
 
 
 def _win_open_default_apps_settings() -> bool:
@@ -1257,14 +2126,27 @@ def _atomic_write_text(
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.{random.randrange(1 << 24):06x}.tmp~")
     try:
-        with open(tmp, "w", encoding=encoding, newline=newline) as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
+        def _fill() -> None:
+            with open(tmp, "w", encoding=encoding, newline=newline) as fh:
+                fh.write(text)
+                fh.flush()
+                os.fsync(fh.fileno())
+
+        # Creating the temp file can lose the same race the rename can: a sync
+        # client or an antivirus scanner that has just noticed activity in this
+        # directory holds a handle across it for a moment.
+        _retry_briefly(_fill, on_retry=_retry_note)
         if should_commit is not None and not should_commit():
             tmp.unlink(missing_ok=True)
             return False
-        os.replace(str(tmp), str(target))
+        # The rename is the step that had no second chance, and it is where the
+        # occasional Windows save failure came from.  os.replace is MoveFileEx
+        # there, which refuses outright while any other process holds the
+        # target open -- OneDrive uploading the file that was just saved,
+        # Defender scanning it, the search indexer reading it.  One unlucky
+        # millisecond used to be reported to the user as a failed save; it now
+        # costs a few milliseconds of waiting instead.
+        _retry_briefly(lambda: os.replace(str(tmp), str(target)), on_retry=_retry_note)
         return True
     except BaseException:
         try:
@@ -3072,16 +3954,282 @@ def _is_word_char_cached(ch, _memo=_WORD_CHAR_MEMO, _category=unicodedata.catego
     return result
 
 
+class DocumentSaver(QObject):
+    """Everything between "the text in the editor" and "it is on the disk".
+
+    Three code paths used to write a user's file -- the manual save, the
+    autosave worker and the failure copy -- each with its own idea of what to
+    do when a write did not land.  The manual save opened a Save panel in the
+    user's face; the autosave put up a modal dialog and switched itself off;
+    whichever got there first decided what the user saw.  That is what turned a
+    passing permission problem into a ruined afternoon, and it is why this
+    class exists.
+
+    One owner, one rule: **a write that does not land is queued, not
+    announced.**  The text goes somewhere that cannot be refused, the write is
+    tried again on a widening schedule, and the window says so in the status
+    bar and the title without ever taking the keyboard away.  The only dialog
+    left is at the one moment it genuinely matters -- closing a window whose
+    text has not reached its file.
+
+    Collaborators are passed in rather than reached for, so a saver can be
+    tested without a window: ``text()`` returns the document as it stands,
+    ``log(line)`` takes one line for the always-on autosave log,
+    ``owns_document()`` says whether this window may write the shared file at
+    all, and ``keep_copy(text, previous)`` puts the text somewhere safe and
+    returns where it went.
+    """
+
+    wrote = Signal(str)          # bytes landed; the kind of save that did it
+    dropped = Signal()           # a newer save had already won; nothing written
+    deferred = Signal(object)    # nothing landed; the exception, now queued
+    settled = Signal()           # a queued write finally landed
+
+    # Emitted by the autosave worker thread; Qt delivers it on the UI thread,
+    # which is where every piece of state below is read and written.
+    _finished = Signal(str, object)
+
+    # Widening, then steady: the first few are close enough together that a
+    # passing lock is absorbed before the user notices, and the last repeats
+    # for as long as it must rather than hammering a grant that is truly gone.
+    _BACKOFF_SECONDS = (5, 15, 45, 120, 300)
+
+    def __init__(self, *, text, log, owns_document, keep_copy, parent=None):
+        super().__init__(parent)
+        self._text = text
+        self._log = log
+        self._owns_document = owns_document
+        self._keep_copy = keep_copy
+        self.target = None      # the file as every display and Path() spells it
+        self.grant = None       # the spelling Qt has the sandbox grant filed under
+        self._generation = 0
+        self._writing = False
+        self._started_at = 0.0
+        self._pending = False
+        self._pending_error = None
+        self._pending_copy = None
+        self._attempts = 0
+        self._writes = 0
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.timeout.connect(self._retry_now)
+        self._finished.connect(self._on_finished)
+
+    # -- which document this saver is responsible for ----------------------
+    def configure(self, target, grant=None) -> None:
+        """Point the saver at a document.
+
+        Changing documents abandons a queued write for the previous one: its
+        text is already safe in an emergency copy, and retrying it against a
+        file the window no longer has open would be writing behind the user's
+        back.
+        """
+        new_target = str(target) if target else None
+        if self.target is not None and new_target != self.target:
+            self.clear_pending()
+        self.target = new_target
+        self.grant = str(grant) if grant else new_target
+        # Writes since this grant was minted.  configure() is called at exactly
+        # the moments a fresh grant arrives -- an Open panel, a Save As, a
+        # Finder hand-over -- so this counter answers the question that found
+        # the bug in the first place: a grant that died had always served
+        # exactly one write.  Keeping it means the next report can be read the
+        # same way.
+        self._writes = 0
+
+    def invalidate(self) -> None:
+        """Make any write now in flight drop its snapshot instead of landing."""
+        self._generation += 1
+
+    # -- what the window asks about ----------------------------------------
+    def has_pending(self) -> bool:
+        return self._pending
+
+    def pending_copy(self):
+        return self._pending_copy
+
+    def pending_error(self):
+        return self._pending_error
+
+    def writing(self) -> bool:
+        return self._writing
+
+    def started_at(self) -> float:
+        return self._started_at
+
+    # -- doing the work ----------------------------------------------------
+    def _attempt(self, text: str, kind: str, generation: int):
+        """One write.  Returns (landed, superseded, exception)."""
+        route = []
+        self._writes += 1
+        try:
+            committed = _write_user_text(
+                self.target, text, grant_path=self.grant, route=route,
+                should_commit=lambda: generation == self._generation,
+            )
+        except Exception as exc:
+            self._log(self._describe(kind, route, f"failed {exc!r}"))
+            return False, False, exc
+        self._log(self._describe(kind, route, "ok" if committed else "superseded"))
+        return committed, not committed, None
+
+    def _describe(self, kind, route, outcome) -> str:
+        """One log line per write, in the always-on autosave log.
+
+        The route is the load-bearing field: "folder-grant" means the durable
+        permission carried it and the write was atomic, "qfile" means Qt's
+        bookmark resolved, "qfile-revived" means it had been refused and
+        Neight's own bookmark got it back without troubling anybody, and
+        "denied (...)" means nothing worked and it is queued.  That is what a
+        signed build can be read for, instead of guessing.
+        """
+        return (f"SAVE: {kind} outcome={outcome} "
+                f"route={route[0] if route else 'none'} "
+                f"owns-document={'yes' if self._owns_document() else 'no'} "
+                f"writes-since-grant={self._writes} attempt={self._attempts + 1} "
+                f"path={self.target!r}")
+
+    def save_now(self, kind: str = "manual") -> bool:
+        """Write the document now, on this thread.  Never raises.
+
+        Returns whether the bytes are on the disk.  False means the write has
+        been queued and the window should say so quietly; it does not mean the
+        text is in danger, because an emergency copy is written first.
+        """
+        if not self.target:
+            return False
+        # A manual save supersedes an autosave still in flight, so that older
+        # snapshot is dropped rather than landing on top of these bytes.
+        self.invalidate()
+        landed, superseded, exc = self._attempt(self._text(), kind, self._generation)
+        if landed or superseded:
+            self._succeeded(kind)
+            return True
+        self._defer(exc)
+        return False
+
+    def save_background(self) -> None:
+        """Autosave on a worker thread, so a slow disk never stalls typing."""
+        if not self.target or self._writing or self._pending:
+            # Already writing, or a retry is scheduled that will write the
+            # current text anyway -- a tick now would only duplicate it.
+            return
+        if not self._owns_document():
+            return
+        text = self._text()
+        self.invalidate()
+        generation = self._generation
+        self._writing = True
+        self._started_at = time.monotonic()
+
+        def _worker():
+            landed, superseded, exc = self._attempt(text, "autosave", generation)
+            if superseded:
+                self._finished.emit("", None)
+            else:
+                self._finished.emit("autosave", None if landed else exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_finished(self, kind: str, exc) -> None:
+        self._writing = False
+        self._started_at = 0.0
+        if not kind:
+            self.dropped.emit()
+        elif exc is None:
+            self._succeeded(kind)
+        else:
+            self._defer(exc)
+
+    def flush(self) -> bool:
+        """One more attempt right now, for the moment before a window closes."""
+        if not self._pending:
+            return True
+        self._retry.stop()
+        self.invalidate()
+        landed, superseded, exc = self._attempt(
+            self._text(), "catch-up", self._generation)
+        if landed or superseded:
+            self._succeeded("catch-up")
+            return True
+        self._defer(exc if exc is not None else self._pending_error)
+        return False
+
+    def _retry_now(self) -> None:
+        if not self._pending or not self.target:
+            return
+        if not self._owns_document():
+            # Another window owns the file now.  Keep the copy, keep waiting,
+            # and do not overwrite what that window has been typing.
+            self._log(f"SAVE: catch-up held back, another window owns {self.target!r}")
+            self._schedule_retry()
+            return
+        self.flush()
+
+    def _succeeded(self, kind: str) -> None:
+        was_pending = self._pending
+        self._retry.stop()
+        self._pending = False
+        self._attempts = 0
+        self._pending_error = None
+        copy = self._pending_copy
+        self._pending_copy = None
+        if was_pending and copy is not None:
+            # The file is current again, so the emergency copy is now only
+            # clutter in a folder the user can open from the File menu.
+            try:
+                Path(copy).unlink()
+            except OSError:
+                pass
+        self.wrote.emit("catch-up" if was_pending else kind)
+        if was_pending:
+            self.settled.emit()
+
+    def _defer(self, exc) -> None:
+        """Keep the text safe, arrange another attempt, tell the window."""
+        self._pending_error = exc
+        try:
+            # The *current* text, not the snapshot that failed: the user has
+            # kept typing, and the newer text is the one worth keeping.  The
+            # same file is rewritten on every attempt rather than a new one
+            # each time, so a bad afternoon leaves one copy, not thirty.
+            self._pending_copy = self._keep_copy(self._text(), self._pending_copy)
+        except Exception as copy_exc:
+            self._log(f"SAVE: emergency copy failed ({copy_exc!r})")
+        self._pending = True
+        self._attempts += 1
+        self._schedule_retry()
+        self.deferred.emit(exc)
+
+    def _schedule_retry(self) -> None:
+        index = min(max(self._attempts, 1), len(self._BACKOFF_SECONDS)) - 1
+        seconds = self._BACKOFF_SECONDS[index]
+        self._retry.start(int(seconds * 1000))
+        self._log(f"SAVE: queued, next attempt in {seconds}s path={self.target!r}")
+
+    def clear_pending(self) -> None:
+        """Forget a queued write.  The emergency copy is deliberately kept."""
+        self._retry.stop()
+        self._pending = False
+        self._attempts = 0
+        self._pending_error = None
+        self._pending_copy = None
+
+    def abandon_write(self) -> None:
+        """Declare an in-flight write hung; its snapshot must never land."""
+        self._writing = False
+        self._started_at = 0.0
+        self.invalidate()
+
+
 # ---------------------
 # Main window
 # ---------------------
 class Notepad(QMainWindow):
-    # Signals used to marshal autosave results back to the UI thread from the
-    # background write thread (emitting a Signal from a non-Qt thread is safe
-    # in PySide6; the call is automatically queued to the main event loop).
-    _autosave_succeeded = Signal()
-    _autosave_failed = Signal(Exception)  # carries the exception from the worker
-    _autosave_superseded = Signal()       # a newer save committed while this one was writing
+    # Saves of the user's file are marshalled back to the UI thread by
+    # DocumentSaver's own signals; these two are the recovery writer's, which
+    # is a different thing: a copy of an *untitled* document, kept in the app's
+    # own folder where no permission can be withdrawn.
     _recovery_succeeded = Signal(str)     # str = path written by the recovery worker
     _recovery_failed = Signal()           # recovery write failed (always silent)
 
@@ -3209,19 +4357,30 @@ class Notepad(QMainWindow):
         # its stored grant up by the *incoming* fileName, so writes must use
         # this one instead.  See _io_path() and the sandbox section above.
         self._grant_path: Optional[str] = None
-        # Sandboxed writes since the current grant was minted.  Logged with
-        # each save so a failure that only appears after N writes -- an
-        # exhausted or evicted grant -- can be told apart from one that was
-        # wrong from the first save.
-        self._saves_since_grant = 0
-        # Set when an autosave failure has already been reported, so a document
-        # that cannot be written does not produce one dialog per tick.  Cleared
-        # by the next successful save.
-        self._autosave_failure_reported = False
         # Advisory ownership of the open document; see _acquire_document_lock.
         self._document_lock = None
         self._recovery_path: Optional[Path] = None
         self._recovery_in_progress = False
+        # One owner for every write of the user's file; see DocumentSaver.
+        self.saver = DocumentSaver(
+            text=lambda: self.editor.documentText(),
+            log=self._write_autosave_log,
+            owns_document=self._holds_document_lock,
+            keep_copy=self._write_failure_copy,
+            parent=self,
+        )
+        self.saver.wrote.connect(self._on_save_landed)
+        self.saver.dropped.connect(self._on_save_superseded)
+        self.saver.deferred.connect(self._on_save_deferred)
+        self.saver.settled.connect(self._on_save_settled)
+        # The module-level writers retry a write that failed for a passing
+        # reason; this is how that retry reaches the log the user can read.
+        _set_retry_logger(self._write_autosave_log)
+        # Neight's own record of what it is allowed to write.  Inert off the
+        # sandboxed build, so this costs a method call on Windows.
+        _sandbox_grants.attach(
+            Notepad._get_app_data_dir() / "grants.json", self._write_autosave_log)
+        _sandbox_grants.load()
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self._autosave)
         self.autosave_enabled = False
@@ -3349,15 +4508,6 @@ class Notepad(QMainWindow):
         # Settings-write failure reporting (shown once per failure run, and in Debug Info).
         self._settings_save_warned: bool = False
         self._last_settings_save_error: str = ""
-
-        # Autosave background-thread state.
-        self._autosave_in_progress: bool = False
-        self._autosave_started_at: float = 0.0
-        # Monotonic save generation.  Bumped by every manual save and by the
-        # watchdog; a background worker only commits while its generation is
-        # still current, so a slow or hung write can never replace newer content
-        # with an older snapshot.
-        self._save_generation: int = 0
 
         # On-disk format of the currently open file.  Neight normalises to UTF-8
         # without a BOM on save, so these are kept to tell the user when saving
@@ -3861,14 +5011,12 @@ class Notepad(QMainWindow):
         self.autosave_5min_act.triggered.connect(lambda: self._set_autosave_interval(5))
         self.autosave_15min_act.triggered.connect(lambda: self._set_autosave_interval(15))
         self.autosave_30min_act.triggered.connect(lambda: self._set_autosave_interval(30))
-        self._autosave_succeeded.connect(self._on_autosave_success)
-        self._autosave_failed.connect(self._on_autosave_failure)
-        self._autosave_superseded.connect(self._on_autosave_superseded)
         self._recovery_succeeded.connect(self._on_recovery_success)
         self._recovery_failed.connect(self._on_recovery_failure)
 
-        # Watchdog: fires every minute to reset a stuck _autosave_in_progress
-        # flag from a hung background thread (e.g. unresponsive NFS mount).
+        # Watchdog: fires every minute to release a background write that has
+        # hung (an unresponsive network mount, a sync client that stopped
+        # answering) so the next save is not blocked behind it for ever.
         self._autosave_watchdog = QTimer(self)
         self._autosave_watchdog.setInterval(60_000)
         self._autosave_watchdog.timeout.connect(self._autosave_watchdog_check)
@@ -4206,8 +5354,14 @@ class Notepad(QMainWindow):
         self._clear_recovery_file()
         self.editor.clear()
         self._set_line_spacing_preset(getattr(self, '_line_spacing_preset', 'single_line'), save=False, show_status=False)
+        _sandbox_grants.unpin(self._grant_path)
         self.current_path = None
         self._grant_path = None
+        # A queued write belonged to the document being replaced.  Its text is
+        # already in an emergency copy, and retrying it now would write behind
+        # the user's back into a file this window no longer shows.
+        self.saver.configure(None, None)
+        self.saver.clear_pending()
         self._release_document_lock()
         # A new document carries no inherited on-disk format.
         self._source_encoding = ""
@@ -4422,12 +5576,19 @@ class Notepad(QMainWindow):
         self._source_encoding = source_encoding
         self._source_had_bom = had_bom
         self._source_newline = source_newline
+        previous_grant = self._grant_path
         self.current_path = str(path_obj)
         # qt_path is the string Qt was handed for the read, and is therefore the
         # key its grant is stored under.  Keeping it is the whole point: every
         # later save of this file has to present the same key.
         self._grant_path = qt_path
-        self._saves_since_grant = 0
+        # The read just proved the grant is good, so hold it open for as long
+        # as this document is: a pinned file never has to open from cold again,
+        # and every refusal in the field happened at an open.  This is also the
+        # moment a durable bookmark for the file can be minted.
+        _sandbox_grants.unpin(previous_grant)
+        _sandbox_grants.pin(qt_path)
+        self.saver.configure(self.current_path, qt_path)
         owned = self._acquire_document_lock(self.current_path)
         self.editor.document().setModified(False)
         self._update_default_directory(path_obj.parent)
@@ -4627,10 +5788,18 @@ class Notepad(QMainWindow):
         previous_grant = self._grant_path
         self.current_path = path
         self._grant_path = path
-        self._saves_since_grant = 0
-        if not self._write_to_path(path, allow_save_as=False):
+        # The panel's grant is live for this file right now, and that is the
+        # only moment macOS will mint a lasting bookmark for it.  Pinning takes
+        # it; see _SandboxGrants.pin.
+        _sandbox_grants.unpin(previous_grant)
+        _sandbox_grants.pin(path)
+        self.saver.configure(path, path)
+        if not self._write_to_path(path, quiet=False):
             self.current_path = previous_path
             self._grant_path = previous_grant
+            _sandbox_grants.unpin(path)
+            _sandbox_grants.pin(previous_grant)
+            self.saver.configure(previous_path, previous_grant)
             self._update_export_menu_visibility()
             self._update_title()
             return False
@@ -4790,112 +5959,81 @@ class Notepad(QMainWindow):
             same = grant == path
         return grant if same else path
 
-    def _write_to_path(self, path: str, allow_save_as: bool = True) -> bool:
-        """Write the document to ``path``, reporting any failure to the user.
+    def _write_to_path(self, path: str, quiet: bool = True) -> bool:
+        """Write the document to ``path``.
 
-        ``allow_save_as`` is False when the caller is already a Save As: the
-        failure dialog would otherwise offer to reopen the panel the user just
-        came out of.
+        Returns whether the bytes are on the disk *now*.  False does not mean
+        the text is in danger: a refused write is queued, the text is kept in
+        an emergency copy, and the retry carries it.  Callers that need to know
+        whether the document is safe rather than current ask
+        ``self.saver.has_pending()``; _maybe_save_changes is the one place that
+        difference matters.
+
+        ``quiet`` is what separates Ctrl+S from Save As.  A plain save happens
+        mid-sentence, so a failure belongs in the status bar; Save As happens
+        with the user's hand still on the panel they just used, so a
+        destination that does not work is said out loud.
         """
-        try:
-            path_obj = Path(path)
-            # A manual save supersedes any queued autosave: bumping the generation
-            # makes an in-flight autosave worker discard its now-stale snapshot
-            # instead of writing it over what we are about to commit.
-            self._save_generation += 1
-            # _atomic_write_text flushes and fsyncs before the rename — manual save
-            # used to skip both, making it less durable than autosave — and uses a
-            # temp name unique per call, so it can no longer collide with the
-            # autosave worker writing the same target.
-            #
-            # In the sandboxed Store build the write must go through Qt for the
-            # same reason the read must: Qt's file engine holds the panel's
-            # grant, Python's open() does not see it.
-            if _macos_is_sandboxed():
-                io_path = self._io_path(path)
-                route: list = []
-                self._saves_since_grant += 1
-                try:
-                    _sandbox_write_text(io_path, self.editor.documentText(), route=route)
-                finally:
-                    self._log_sandbox_save("manual", io_path, route)
-            else:
-                _atomic_write_text(path_obj, self.editor.documentText())
-            # The file now matches what we write, so any pending conversion has
-            # happened and must not be reported again.
-            self._source_encoding = "utf-8"
-            self._source_had_bom = False
-            self._source_newline = self.NATIVE_NEWLINE
-            self.editor.document().setModified(False)
-            self._autosave_failure_reported = False
-            if not self._holds_document_lock():
-                self._write_autosave_log(
-                    f"DOCUMENT LOCK: manual save written without ownership; "
-                    f"another instance may hold newer content.  path={path!r}"
-                )
+        path_obj = Path(path)
+        self.saver.configure(path, self._io_path(path))
+        landed = self.saver.save_now("manual")
+        # The editor's text is what will reach this file either way -- it is
+        # either there now or in an emergency copy with a retry scheduled -- so
+        # the document's idea of its own format is settled in both cases.
+        self._source_encoding = "utf-8"
+        self._source_had_bom = False
+        self._source_newline = self.NATIVE_NEWLINE
+        self.editor.document().setModified(False)
+        if not self._holds_document_lock():
+            self._write_autosave_log(
+                f"DOCUMENT LOCK: manual save written without ownership; "
+                f"another instance may hold newer content.  path={path!r}"
+            )
+        self._update_default_directory(path_obj.parent)
+        self._update_title()
+        if landed:
             self._clear_recovery_file()
-            self._update_default_directory(path_obj.parent)
-            self._update_title()
             self.status.showMessage(f"Saved: {path}", 2000)
             if not self.autosave_enabled:
                 self._start_autosave()
             return True
-        except Exception as e:
-            # _report_save_failure's return says whether it recovered the
-            # save itself (the sandboxed grant path can, via an inline
-            # Save As) -- callers like _maybe_save_changes take this as
-            # "did the document end up saved", so a recovered save must not
-            # be reported back as a failure.
-            return self._report_save_failure(path, e, allow_save_as=allow_save_as)
+        if quiet:
+            # Queued, and deliberately not a dialog: Ctrl+S happens in the
+            # middle of writing, and _on_save_deferred has already put the
+            # explanation in the status bar and the title.  The retry will
+            # carry it, and _maybe_save_changes is where it becomes a question.
+            return False
+        # Save As is the one case where the user is standing right here having
+        # just chosen this destination, so a destination that does not work is
+        # worth saying out loud.  Nothing is queued against it either: the
+        # caller is about to put the document's old identity back.
+        error = self.saver.pending_error()
+        self.saver.clear_pending()
+        self._report_save_failure(path, error)
+        return False
 
-    def _report_save_failure(self, path: str, exc: Exception,
-                             allow_save_as: bool = True) -> bool:
-        """Explain a failed manual save, and offer the one route that recovers.
+    def _report_save_failure(self, path: str, exc) -> None:
+        """Say that a destination the user just chose does not work.
 
-        Returns whether the document ended up saved after all -- True only
-        when the sandboxed recovery path below ran save_file_as and it
-        succeeded. Every other branch here ends in the document still
-        unsaved, so it returns False.
+        The only caller is Save As.  Everywhere else a refused write is queued
+        and retried quietly (see _on_save_deferred), because it arrives while
+        somebody is in the middle of a sentence -- but a Save As is a direct
+        instruction with the panel still warm, and silently queueing a file the
+        user believes they have just created would be its own kind of lie.
 
-        Inside the sandbox a denied write is not a broken disk: macOS has
-        withdrawn the grant for this file, and re-picking it through the Save
-        panel mints a fresh one.  Reporting the bare errno instead sends the
-        user looking for a problem that is not there -- the same reasoning as
-        the Permission Denied message on the read side in _open_file_path.
-
-        A sandboxed app has no API to reacquire a withdrawn grant silently --
-        the system Save panel is the only door back, and only a person
-        clicking through it counts as consent. A manual save means the user
-        is already at the keyboard looking at this window, so there is
-        nothing an interposed dialog adds here that a status message does
-        not: go straight to the panel, pre-filled with this file's own name
-        (save_file_as's default when called with no argument), so recovering
-        is one click instead of two. Autosave's failure keeps the dialog in
-        _on_autosave_failure -- that one lands with no warning while the user
-        may be typing somewhere else, so it cannot skip straight to a modal
-        panel the same way.
+        No Save As is offered from here: this *is* the Save As.  And nothing
+        suggests re-picking the file in the sandboxed build any more either --
+        Neight recovers its own permission now, through the folder the user
+        granted or its own bookmark for the file, so a failure that reaches
+        this dialog is a destination that genuinely cannot be written.
         """
-        denied = isinstance(exc, PermissionError)
-        offer_save_as = allow_save_as and denied and _macos_is_sandboxed()
-
-        if offer_save_as:
-            self.status.showMessage(
-                "macOS withdrew permission to save this file — "
-                "choose it again to restore access", 6000,
-            )
-            return self.save_file_as()
-
-        if denied:
-            # Off the sandbox this is an ordinary permissions story, and the
-            # errno is part of telling it.  An earlier version of this branch
-            # dropped it and so said *less* than the bare "Could not save file"
-            # it replaced -- on Windows, where a read-only file or one held open
-            # by another program raises exactly this, that was a step backwards.
+        if _is_denied(exc):
             text = (
-                f"Permission to write this file was denied:\n{path}\n\n"
-                "The file may be read-only, or open in another program.\n\n"
+                f"Neight does not have permission to write this file:\n{path}\n\n"
+                "The file may be read-only, open in another program, or in a "
+                "folder this build may not write to.\n\n"
                 f"{exc}\n\n"
-                "Your changes are NOT saved."
+                "Your changes are NOT saved. Try another folder."
             )
         else:
             text = f"Could not save file:\n{exc}"
@@ -4906,22 +6044,20 @@ class Notepad(QMainWindow):
         box.setText(text)
         box.addButton(QMessageBox.Close)
         box.exec()
-        return False
 
     def _autosave(self):
-        """Autosave the current file.
+        """The autosave tick.
 
-        The text snapshot and the modified-flag reset happen on the UI thread.
-        The actual disk write (open + write + os.replace) runs in a daemon
-        thread so it cannot stall the event loop.  Results are posted back via
-        _autosave_succeeded / _autosave_failed signals, which Qt queues to the
-        main thread automatically.
+        A document with a file hands the write to the saver, which performs it
+        on a worker thread so a slow disk never stalls typing.  A document that
+        has never been saved has no file to write to, so the tick goes to a
+        recovery copy in Neight's own folder instead.
         """
         if not self.current_path:
             if self.editor.document().isModified():
                 self._recovery_write()
             return
-        if not self.editor.document().isModified():
+        if not self.editor.document().isModified() and not self.saver.has_pending():
             return
         if not self._holds_document_lock():
             # Another instance owns this file.  Writing it here would overwrite
@@ -4932,162 +6068,81 @@ class Notepad(QMainWindow):
             # they were told when the file opened.
             self._recovery_write()
             return
-        # Guard against overlapping writes (shouldn't happen at 2–30 min
-        # intervals, but safe-guards against very slow filesystems).
-        if getattr(self, '_autosave_in_progress', False):
-            return
-
-        # Capture everything needed by the worker on the UI thread.
-        text = self.editor.documentText()
-        path = self.current_path
-        # Resolved here rather than in the worker: _grant_path is UI-thread
-        # state, and the worker must not read it while a save is reassigning it.
-        io_path = self._io_path(path)
-
-        # Optimistically clear the dirty flag now; restored on failure.
+        self.saver.configure(self.current_path, self._io_path(self.current_path))
+        # Optimistically clear the dirty flag.  _on_save_deferred puts it back
+        # if the write does not land, so the title never claims a file is
+        # current when it is not.
         self.editor.document().setModified(False)
-        self._autosave_in_progress = True
+        self.saver.save_background()
 
-        # Record when this write started so the watchdog can detect hangs.
-        self._autosave_started_at = time.monotonic()
-
-        # Snapshot the save generation.  The watchdog and any manual save bump it;
-        # a worker whose generation is no longer current must not commit, or a
-        # thread declared hung could wake up later and replace the file with an
-        # older snapshot than the one already on disk.
-        self._save_generation += 1
-        generation = self._save_generation
-
-        def _worker():
-            try:
-                # _atomic_write_text fsyncs before the rename and uses a temp name
-                # unique per call, so this cannot collide with a manual save of the
-                # same file inside this window.  should_commit is evaluated just
-                # before the rename, so a snapshot superseded mid-write is dropped
-                # rather than written over the newer content.
-                # In the sandboxed Store build the write goes through Qt instead,
-                # whose file engine holds the grant; the grant is process-wide,
-                # so redeeming it on this worker thread works the same as on the
-                # UI thread.
-                if _macos_is_sandboxed():
-                    route: list = []
-                    self._saves_since_grant += 1
-                    try:
-                        committed = _sandbox_write_text(
-                            io_path, text, route=route,
-                            should_commit=lambda: generation == self._save_generation,
-                        )
-                    finally:
-                        self._log_sandbox_save("autosave", io_path, route)
-                else:
-                    committed = _atomic_write_text(
-                        Path(path), text,
-                        should_commit=lambda: generation == self._save_generation,
-                    )
-                if committed:
-                    self._autosave_succeeded.emit()
-                else:
-                    self._autosave_superseded.emit()
-            except Exception as exc:
-                self._autosave_failed.emit(exc)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _on_autosave_success(self):
-        """Called on the UI thread after a successful background autosave."""
-        self._autosave_failure_reported = False
-        self._autosave_in_progress = False
-        self._autosave_started_at = 0.0
+    def _on_save_landed(self, kind: str):
+        """A write reached the disk."""
+        self.editor.document().setModified(False)
+        self._clear_recovery_file()
         self._update_title()
-        self.status.showMessage("Auto-saved", 1500)
+        if kind == "catch-up":
+            # Worth saying plainly: the status bar has been saying "not saved
+            # yet" for a while, and this is the moment that stops being true.
+            self.status.showMessage("Saved — the file has caught up", 4000)
+        elif kind == "autosave":
+            self.status.showMessage("Auto-saved", 1500)
+        if not self.autosave_enabled:
+            self._start_autosave()
 
-    def _on_autosave_superseded(self):
-        """A newer save committed while this autosave was still writing.
-
-        Nothing was written, and the newer save already holds the content, so the
-        document is not dirty on account of this worker.  Logged only — the user
-        does not need to know a redundant write was skipped.
-        """
-        self._autosave_in_progress = False
-        self._autosave_started_at = 0.0
+    def _on_save_superseded(self):
+        """A newer save had already written this file; nothing was needed."""
         self._write_autosave_log(
-            f"SUPERSEDED: autosave snapshot dropped, newer save won.  path={self.current_path!r}"
+            f"SUPERSEDED: autosave snapshot dropped, newer save won.  "
+            f"path={self.current_path!r}"
         )
 
-    def _on_autosave_failure(self, exc: Exception):
-        """Called on the UI thread after a failed background autosave.
+    def _on_save_deferred(self, exc: Exception):
+        """A write did not land.  Say so without taking the keyboard away.
 
-        This used to restore the dirty flag, flash a three-second status
-        message and log.  A message that disappears in three seconds is exactly
-        how someone keeps typing for an hour into a file that is no longer
-        being written -- the macOS sandbox can withdraw access to a file mid
-        session, and the loss is silent.  So: keep a copy somewhere that cannot
-        fail, stop pretending autosave is working, and say so in a dialog the
-        user has to dismiss.
+        What used to happen here was a modal dialog, and autosave switching
+        itself off -- for a condition that in the field was usually a
+        permission the app can get back by itself a few seconds later.  By the
+        time this runs the text is already in an emergency copy and the saver
+        has the next attempt scheduled, so the honest report is a quiet one:
+        the status bar, and a marker in the title that stays until the file is
+        current again.  The question is only *asked* at closing time, in
+        _maybe_save_changes, which is the last moment it can be.
+
+        The single exception is a document whose text could not even be copied
+        to the app's own folder.  Then this window holds the only version of
+        it, and that is worth interrupting for.
         """
-        self._autosave_in_progress = False
-        self._autosave_started_at = 0.0
-        # Restore the dirty flag so the user is not left with an unsaved file.
+        # The document is unsaved as far as its file is concerned, whatever the
+        # optimistic clear in _autosave did.
         self.editor.document().setModified(True)
-        self._write_autosave_log(f"FAIL: {exc!r}  path={self.current_path!r}")
-
-        # The copy comes first: whatever else goes wrong below, the text is on
-        # disk.  Current document text, not the worker's snapshot -- the user
-        # has kept typing since the write started, and the newer content is the
-        # one worth keeping.
-        copy_path = self._write_failure_copy(self.editor.documentText())
-
-        # Autosave has failed once; letting the timer keep firing would clear
-        # the dirty flag optimistically on every tick and rewrite this dialog's
-        # reason each time.  A successful manual save restarts it.
-        self._stop_autosave()
-
-        if self._autosave_failure_reported:
+        self._update_title()
+        if self.saver.pending_copy() is None:
+            QMessageBox.critical(
+                self,
+                "Could Not Keep a Copy",
+                f"Neight could not save this document:\n{self.current_path}\n\n"
+                f"{exc}\n\n"
+                "It could not keep a backup copy either, so this window holds "
+                "the only version of your text. Please copy it somewhere else "
+                "before closing this window.",
+            )
             return
-        self._autosave_failure_reported = True
-
-        denied = isinstance(exc, PermissionError)
-        offer_save_as = denied and _macos_is_sandboxed()
-
-        lines = [f"Neight could not auto-save:\n{self.current_path}"]
-        if offer_save_as:
-            # The read path says the same thing at _open_file_path; this is the
-            # save-side half of it.  Re-picking the file through the panel is
-            # the only way to mint a fresh grant.
-            lines.append(
-                "macOS has withdrawn Neight's permission to write this file. "
-                "Choosing it again through Save As restores access."
-            )
-        elif denied:
-            lines.append("Permission to write this file was denied.")
+        if _is_denied(exc) and _macos_is_sandboxed():
+            message = ("Not saved yet — macOS withheld permission. "
+                       "Your text is safe; Neight is retrying.")
+        elif _is_denied(exc):
+            message = ("Not saved yet — the file is read-only or open elsewhere. "
+                       "Your text is safe; Neight is retrying.")
         else:
-            lines.append(f"The write failed with:\n{exc}")
-        lines.append("Your changes are NOT saved to that file.")
-        if copy_path is not None:
-            lines.append(f"A copy of the current text was kept here:\n{copy_path}")
-        else:
-            lines.append(
-                "Neight could not keep a backup copy either — copy your text "
-                "elsewhere before closing this window."
-            )
-        lines.append("Auto-save is now off for this document until a save succeeds.")
+            message = "Not saved yet — your text is safe and Neight is retrying."
+        self.status.showMessage(message, 6000)
 
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Auto-save Failed")
-        box.setText("\n\n".join(lines))
-        if offer_save_as:
-            save_as_btn = box.addButton("Save As\u2026", QMessageBox.AcceptRole)
-            box.addButton(QMessageBox.Close)
-            box.setDefaultButton(save_as_btn)
-        else:
-            save_as_btn = None
-            box.addButton(QMessageBox.Close)
-        box.exec()
-        if save_as_btn is not None and box.clickedButton() is save_as_btn:
-            self.save_file_as()
+    def _on_save_settled(self):
+        self._write_autosave_log(
+            f"SAVE: caught up; the file is current again.  path={self.current_path!r}"
+        )
 
-    def _write_failure_copy(self, text: str) -> Optional[Path]:
+    def _write_failure_copy(self, text: str, previous=None) -> Optional[Path]:
         """Keep a copy of ``text`` where writing cannot be denied.
 
         Deliberately not the _recovery_write machinery: that is asynchronous,
@@ -5105,15 +6160,23 @@ class Notepad(QMainWindow):
         failed.
         """
         try:
-            folder = Notepad._get_app_data_dir()
-            stem = Path(self.current_path).stem if self.current_path else "untitled"
-            suffix = Path(self.current_path).suffix if self.current_path else ".txt"
-            if suffix.lower() not in (".txt", ".md", ".markdown"):
-                suffix = ".txt"
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            target = folder / f"unsaved-{stem}-{stamp}{suffix}"
+            if previous is not None:
+                # One copy per episode, rewritten as the user keeps typing.  A
+                # fresh timestamped file on every attempt would turn one bad
+                # afternoon into thirty files in a folder the user can open
+                # from the File menu.
+                target = Path(previous)
+            else:
+                folder = Notepad._get_app_data_dir()
+                stem = Path(self.current_path).stem if self.current_path else "untitled"
+                suffix = Path(self.current_path).suffix if self.current_path else ".txt"
+                if suffix.lower() not in (".txt", ".md", ".markdown"):
+                    suffix = ".txt"
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                target = folder / f"unsaved-{stem}-{stamp}{suffix}"
             _atomic_write_text(target, text)
-            self._write_autosave_log(f"FAILURE COPY: kept text at {target}")
+            if previous is None:
+                self._write_autosave_log(f"FAILURE COPY: kept text at {target}")
             return target
         except Exception as copy_exc:
             self._write_autosave_log(f"FAILURE COPY FAILED: {copy_exc!r}")
@@ -5295,61 +6358,36 @@ class Notepad(QMainWindow):
             )
 
     def _autosave_watchdog_check(self):
-        """Periodic check: if a background write has been running for more than
-        2 × the autosave interval (minimum 4 min), the thread is considered
-        hung.  We reset the guard flag and log the event so the next scheduled
-        autosave can fire normally."""
-        if not self._autosave_in_progress:
+        """Release a background write that has stopped answering.
+
+        A write on an unresponsive network mount, or into a sync client that
+        has wedged, can sit in its thread indefinitely.  Without this, the
+        saver would consider itself busy for ever and no later save would be
+        attempted.  After twice the autosave interval (at least four minutes)
+        the write is abandoned: its generation is invalidated so it can never
+        land afterwards on top of newer text, the document goes back to being
+        modified, and the next tick starts cleanly.
+        """
+        if not self.saver.writing():
             return
-        started = self._autosave_started_at
+        started = self.saver.started_at()
         if started == 0.0:
             return
         interval_sec = getattr(self, '_autosave_interval_minutes', 5) * 60
         timeout_sec = max(interval_sec * 2, 240)  # at least 4 minutes
         elapsed = time.monotonic() - started
         if elapsed >= timeout_sec:
-            self._autosave_in_progress = False
-            self._autosave_started_at = 0.0
+            self.saver.abandon_write()
             self.editor.document().setModified(True)
-            # Invalidate the hung worker's generation.  Clearing the boolean alone
-            # let a new autosave start while the old thread was still alive; if the
-            # old one finished last it replaced the file with an older snapshot.
-            # The stale worker now aborts at its pre-rename check instead.
-            self._save_generation += 1
-            msg = (f"WATCHDOG: autosave thread hung for {elapsed:.0f}s "
-                   f"(threshold {timeout_sec:.0f}s). Generation invalidated. "
-                   f"path={self.current_path!r}")
-            self._write_autosave_log(msg)
-            self.status.showMessage(
-                "Auto-save watchdog triggered — check today's autosave log in Help › Debug Info", 5000
+            self._write_autosave_log(
+                f"WATCHDOG: write hung for {elapsed:.0f}s "
+                f"(threshold {timeout_sec:.0f}s). Snapshot invalidated. "
+                f"path={self.current_path!r}"
             )
-
-    def _log_sandbox_save(self, kind: str, io_path: str, route: list) -> None:
-        """Record how a sandboxed write went, in the always-on autosave log.
-
-        NEIGHT_SANDBOX_DIAG cannot answer a user's report: it is opt-in by
-        environment variable, and Store users launch through LaunchServices
-        where no such variable exists.  This log is always on and is already
-        reachable from Help \u203a Debug Info, so the next time a file that
-        opened fine cannot be saved, the record says which door the write took
-        ("qfile" = Qt's bookmark resolved; "python-fallback" = it did not, but
-        a process-wide grant covered the file; "denied" = neither), on which
-        thread, and how many writes the grant had already served.
-        """
-        outcome = route[0] if route else "raised"
-        keyed = "grant" if io_path == self._grant_path else "current_path"
-        # Qt's bookmark store is one plist per container, shared by every
-        # instance and written with no cross-process lock -- the hazard
-        # SettingsManager.lock() exists to answer for settings.json.  A denied
-        # save in an instance that does not own the document, alongside a
-        # successful one in the instance that does, is the evidence that the
-        # store is where the grant went.  Without this field the two instances'
-        # lines are indistinguishable.
-        owns = "held" if self._holds_document_lock() else "not-held"
-        self._write_autosave_log(
-            f"SANDBOX SAVE: {kind} route={outcome} keyed-on={keyed} lock={owns} "
-            f"writes-since-grant={self._saves_since_grant} path={io_path!r}"
-        )
+            self.status.showMessage(
+                "A save stopped responding — Neight will try again on the next tick",
+                5000,
+            )
 
     def _write_autosave_log(self, message: str):
         """Append a timestamped line to the autosave diagnostic log.
@@ -9713,9 +10751,46 @@ th {{ background-color: {table_head_bg}; }}
         self.status.showMessage(f"Font size: {new_size}pt", 1500)
 
     # --- Helpers ---
-    def _maybe_save_changes(self) -> bool:
-        if not self.editor.document().isModified():
+    def _ask_about_pending_save(self) -> bool:
+        """Closing a window whose text has not reached its file.
+
+        Returns whether it is all right to proceed.  One more attempt is made
+        before anything is shown: the usual cause is a permission Neight can
+        recover by itself, and in that case the right dialog is no dialog.
+        """
+        if self.saver.flush():
+            self.status.showMessage("Saved", 2000)
             return True
+        copy = self.saver.pending_copy()
+        kept = f"\n\nA copy of your text is kept here:\n{copy}" if copy else ""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Not Saved Yet")
+        box.setText(
+            f"Your changes have not reached this file:\n{self.current_path}\n\n"
+            f"{self.saver.pending_error()}{kept}\n\n"
+            "Neight has been retrying in the background. Closing this window "
+            "stops that."
+        )
+        save_elsewhere = box.addButton("Save As…", QMessageBox.AcceptRole)
+        close_anyway = box.addButton("Close Anyway", QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(save_elsewhere)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is save_elsewhere:
+            return self.save_file_as()
+        return clicked is close_anyway
+
+    def _maybe_save_changes(self) -> bool:
+        if not self.editor.document().isModified() and not self.saver.has_pending():
+            return True
+        # A write that has not landed is the one thing worth a dialog, and this
+        # is the moment: the window is about to go, and with it the retry that
+        # would have carried the text.  Everywhere else this condition is
+        # reported quietly -- see _on_save_deferred for why.
+        if self.saver.has_pending():
+            return self._ask_about_pending_save()
         # An untitled document with no text has nothing to save, whatever the
         # modified flag says — a stray flag from setting up the editor, or the
         # user typing and then deleting it all again.  Prompting here offers a
@@ -9743,7 +10818,13 @@ th {{ background-color: {table_head_bg}; }}
         # it the one window that is not auto-saving looks exactly like the one
         # that is.
         shared = "" if self._holds_document_lock() else " (open in another window)"
-        self.setWindowTitle(f"{name}{modified}{shared} - Neight")
+        # A queued write is the one state the asterisk cannot express: the
+        # document is modified *and* the file is not receiving it yet.  Said in
+        # the title because the status bar message expires and this does not --
+        # it is how someone who looked away knows before they close the window.
+        pending = " (not saved yet)" if getattr(self, "saver", None) is not None \
+            and self.saver.has_pending() else ""
+        self.setWindowTitle(f"{name}{modified}{pending}{shared} - Neight")
 
     def _on_preview_splitter_moved(self, _pos: int, _index: int) -> None:
         """Remember a divider the user dragged, and persist it when they settle."""
