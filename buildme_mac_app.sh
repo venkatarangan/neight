@@ -6,6 +6,9 @@
 #   ./buildme_mac_app.sh                 # bump version, build, keep it local
 #   ./buildme_mac_app.sh --publish       # ...and make it the public download
 #   ./buildme_mac_app.sh --no-bump       # rebuild at the committed VERSION
+#   ./buildme_mac_app.sh --allow-floor-raise
+#                                        # accept a bundle that needs a newer
+#                                        # macOS than the spec declares
 #
 # **Publishing is opt-in.**  It used to be the unconditional last step, so
 # every local build -- a test build, a build for the signer, a build to check
@@ -19,16 +22,18 @@ set -euo pipefail
 
 PUBLISH=0
 SKIP_BUMP=0
+ALLOW_FLOOR_RAISE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --publish)  PUBLISH=1 ;;
         --no-bump)  SKIP_BUMP=1 ;;
+        --allow-floor-raise) ALLOW_FLOOR_RAISE=1 ;;
         -h|--help)
-            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *)
             echo "Error: unknown option: $1"
-            echo "Usage: ./buildme_mac_app.sh [--publish] [--no-bump]"
+            echo "Usage: ./buildme_mac_app.sh [--publish] [--no-bump] [--allow-floor-raise]"
             exit 1 ;;
     esac
     shift
@@ -159,8 +164,16 @@ echo "Checking the declared macOS floor against what the bundle actually needs..
 # highest of them.  Claiming lower than the truth is the damaging direction:
 # macOS lets the app install and it then fails to launch, which is exactly what
 # 2026.081 shipped -- a Homebrew Python built for macOS 26 inside a bundle
-# declaring 12.0.  Measure, and correct the claim upward if it is short, so what
-# ships is true whichever interpreter built it.
+# declaring 12.0.  So: measure, and stop.
+#
+# This used to print a warning, raise the claim and carry on signing and
+# zipping, which turned out to be the wrong default twice over.  A raised floor
+# is never a detail: it means some number of users can no longer run Neight,
+# and the warning that says so arrives in the middle of several hundred lines
+# of PyInstaller output.  2026.089 nearly shipped a bundle requiring macOS 26,
+# because PySide6 6.12 is built against the 26 SDK -- every test passed, the
+# bundle built cleanly, and only this line knew.  It now refuses, and
+# --allow-floor-raise is how you say the new floor is intended.
 DECLARED="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' dist/Neight.app/Contents/Info.plist 2>/dev/null || echo '0.0')"
 REQUIRED="$(
     find dist/Neight.app -type f -print0 \
@@ -179,17 +192,50 @@ echo "  Declared: ${DECLARED}   Actually required by the binaries: ${REQUIRED}"
 HIGHEST="$(printf '%s\n%s\n' "${DECLARED}" "${REQUIRED}" | sort -t. -k1,1n -k2,2n | tail -1)"
 if [ "${HIGHEST}" != "${DECLARED}" ]; then
     echo ""
-    echo "  WARNING: the bundle cannot run on the macOS version it claims."
-    echo "           Raising LSMinimumSystemVersion to ${REQUIRED} so the store"
-    echo "           and Finder refuse the install rather than letting it crash."
+    echo "  The bundle cannot run on the macOS version it claims."
+    echo "  It needs ${REQUIRED}; packaging/Neight.macos.spec declares ${DECLARED}."
     echo ""
-    echo "           This is almost always the build interpreter.  Homebrew's"
-    echo "           Python is compiled for the macOS running it; python.org's"
-    echo "           installer builds target an old floor and are what this"
-    echo "           project wants.  Check yours with:"
-    echo "             otool -l \"\$(python -c 'import sys,os;print(os.path.realpath(sys.executable))')\" \\"
-    echo "               | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print;exit}'"
+    echo "  Two things cause this, and they want opposite responses:"
     echo ""
+    echo "  1. The build interpreter.  Homebrew's Python is compiled for the"
+    echo "     macOS running it and drags the floor up with it; uv's managed"
+    echo "     interpreters (minos 11.0) and python.org's installers do not."
+    echo "     Check yours with:"
+    echo "       otool -l \"\$(${PYTHON_BIN} -c 'import sys,os;print(os.path.realpath(sys.executable))')\" \\"
+    echo "         | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print;exit}'"
+    echo "     If this is the cause, fix the interpreter -- do not accept it."
+    echo ""
+    echo "  2. A dependency upgrade.  PySide6's bindings carry the floor of the"
+    echo "     SDK they were built with; 6.12 moved it to 26.0.  If that is"
+    echo "     what happened, the question is whether dropping every macOS"
+    echo "     below ${REQUIRED} is intended -- it is a product decision, not a"
+    echo "     build detail."
+    echo ""
+    echo "  Which binaries require ${REQUIRED}:"
+    find dist/Neight.app -type f -print0 \
+        | xargs -0 file 2>/dev/null \
+        | grep 'Mach-O' \
+        | sed 's/:.*//' \
+        | while read -r bin; do
+              m="$(otool -l "$bin" 2>/dev/null \
+                  | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print $2; exit}')"
+              [ "$m" = "${REQUIRED}" ] && echo "    ${bin#dist/Neight.app/}"
+          done | head -12
+    echo ""
+    if [ "${ALLOW_FLOOR_RAISE}" -eq 0 ]; then
+        echo "  REFUSING to go further.  dist/Neight.app is left in place for"
+        echo "  inspection, unsigned and unzipped, so it cannot be handed to"
+        echo "  anyone or published by accident."
+        echo ""
+        echo "  If the new floor is intended, say so and update the spec:"
+        echo "    ./buildme_mac_app.sh --allow-floor-raise"
+        echo "  and set LSMinimumSystemVersion to ${REQUIRED} in"
+        echo "  packaging/Neight.macos.spec, so the next build needs no flag."
+        exit 1
+    fi
+    echo "  --allow-floor-raise given: raising LSMinimumSystemVersion to ${REQUIRED}"
+    echo "  so the Store and Finder refuse the install rather than letting it"
+    echo "  crash.  Update packaging/Neight.macos.spec to match."
     /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion ${REQUIRED}" dist/Neight.app/Contents/Info.plist
 fi
 

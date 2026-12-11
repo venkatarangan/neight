@@ -11,6 +11,15 @@ __pycache__/
 # DEVELOPER.md.
 dist/
 
+# The bundle handed to the signer: the unsigned .app plus the handover and the
+# entitlements, zipped together for one person.  It lives under dist/ and is
+# therefore already ignored; named again here because it is the one artifact
+# that must never reach the repository by any route, including being copied
+# somewhere convenient first.  Its contents are all either committed (the
+# handover, the entitlements) or reproducible (the build).
+Neight-*-for-signing.zip
+signer-handover/
+
 # MSIX local test-signing certificate (build_msix.ps1 -Sign) — never commit
 # a private key, even a throwaway local test one.
 packaging/*.pfx

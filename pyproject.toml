@@ -19,25 +19,40 @@
 # guarantees that far better than a hand-maintained pin did -- it covers the
 # whole transitive tree, not just the four names someone remembered to write
 # down -- so the constraints below only have to express *which upgrades are
-# safe to take automatically*.  Hence `<6.13` on PySide6: patch releases of the
+# safe to take automatically*.  Hence `<6.12` on PySide6: patch releases of the
 # Qt minor Neight is tested against, and nothing further without a deliberate
 # `uv lock --upgrade` and a re-run of the cross-platform checks.
+#
+# **Why not 6.12, which is current.**  PySide6's own binding libraries carry
+# the macOS floor of whatever SDK they were built against, and 6.12.0 moved it
+# from 15.0 to **26.0** -- read out of the wheels themselves:
+#
+#     6.11.1  minos 15.0      6.12.0  minos 26.0
+#     6.11.2  minos 15.0      6.12.1  minos 26.0
+#     6.11.3  minos 15.0
+#
+# Taking 6.12 would therefore mean a build that refuses to launch on anything
+# below macOS 26, which is not a dependency upgrade but a dropped platform.
+# The wheel *tags* do not say this (6.12.1's reads `macosx_14_0`); only
+# LC_BUILD_VERSION does, which is why `buildme_mac_app.sh` reads it and raises
+# LSMinimumSystemVersion to match rather than trusting the spec's claim.
+# Revisit when macOS 26 is a floor worth having.
 
 [project]
 name = "neight"
-version = "2026.088"
+version = "2026.089"
 description = "A text editor for writers who work in Tamil and English"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Venkatarangan Thirumalai" }]
-# PySide6 caps itself at <3.16; Markdown 3.11 and pillow 13 need >=3.11.
-requires-python = ">=3.11,<3.16"
+# PySide6 6.11 caps itself at <3.15; Markdown 3.11 and pillow 13 need >=3.11.
+requires-python = ">=3.11,<3.15"
 dependencies = [
     # Qt itself.  shiboken6 is PySide6's own dependency and would be locked
     # transitively anyway; it stays named here because the two must move
     # together and a reader should not have to know that to see it.
-    "pyside6>=6.12.1,<6.13",
-    "shiboken6>=6.12.1,<6.13",
+    "pyside6>=6.11.3,<6.12",
+    "shiboken6>=6.11.3,<6.12",
     # Markdown rendering for the preview and the PDF export.
     "markdown>=3.11.4,<4",
     # Syntax highlighting inside fenced code blocks.  Markdown's codehilite

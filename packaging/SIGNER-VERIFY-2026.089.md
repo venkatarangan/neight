@@ -36,7 +36,8 @@ Build and sign as usual (`buildme_mac_app.sh`, then your signing steps), then:
 ### 1. The ordinary case still works
 
 Open a file from your Documents folder, type, save, wait for an auto-save tick,
-save again. Nothing should look different from 2026.088.
+save again. Nothing should look different from the build that is live on the
+Store (2026.086, by our records).
 
 ### 2. A cloud folder, which is the bug
 
@@ -94,7 +95,7 @@ which is the whole point.
 
 ## What is already verified, so you need not check it
 
-Run off the sandbox, on Python 3.14 with PySide6, all passing:
+Run off the sandbox, on Python 3.14 with Qt 6.11.3, all 1,112 checks passing:
 
 - Refusals are now classified by errno. `tests/test_sandbox_qt_io.py` provokes
   real `EACCES` (`chmod 400`) and real `EPERM` (`chflags uchg`, which is the

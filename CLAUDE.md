@@ -101,9 +101,15 @@ speedup.
   followed by the cross-platform checks, not routine maintenance — a Qt minor
   can change text layout, cursor geometry and Tamil shaping with no source
   change at all.
-- **macOS release builds need a python.org interpreter, not Homebrew's.** The
-  interpreter sets the bundle's macOS floor; Homebrew's is compiled for whatever
-  macOS is running it, which shipped a build only macOS 26 could run (2026.082).
+- **Never build a macOS release with Homebrew's interpreter.** It sets the
+  bundle's macOS floor and is compiled for whatever macOS is running it, which
+  shipped a build only macOS 26 could run (2026.082). uv's managed
+  interpreters (`minos 11.0`) and python.org's installers are both fine.
+  `buildme_mac_app.sh` measures the finished bundle and **refuses** when its
+  real floor exceeds the declared `LSMinimumSystemVersion`; `--allow-floor-raise`
+  is the opt-in. Qt is held at **6.11** for the same reason — PySide6 6.12's
+  bindings are built against the macOS 26 SDK, so taking it drops every macOS
+  below 26. That is a product decision, not a dependency bump.
 
 `DEVELOPER.md` has the full build and distribution detail.
 

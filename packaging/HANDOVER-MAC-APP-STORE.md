@@ -1,122 +1,113 @@
-# Neight 2026.087 — handover for the Mac App Store update
+# Neight 2026.089 — handover for the Mac App Store update
 
 **For:** whoever signs and submits Neight to the Mac App Store.
 **From:** the Neight repository, <https://github.com/venkatarangan/neight>.
-**Date:** 2026-08-24.
+**Date:** 2026-12-11.
 
-**2026.086 is live on the Store and its file I/O works** — thank you for
-signing it. This is the follow-up submission, a **normal one**, not a
-diagnostic: sign it as you did before and upload it. This document is
-self-contained — you do not need the rest of the repository.
+This is a **normal submission**, not a diagnostic: sign it as you did the build
+that is live now, and upload it. This document is self-contained — you do not need the rest of
+the repository.
 
-## What is new in 2026.087
+One request beyond signing, and it is the only thing that cannot be checked
+here: **please run the ten-minute pass in
+`SIGNER-VERIFY-2026.089.md`** (included alongside this) and send back the
+auto-save log. Two of the four mechanisms in this release can only be observed
+in a signed build. Everything else has been verified off the sandbox.
 
-Two things the 2026.086 fix left undone, both found by a user on the live
-Store build, and one bug that has nothing to do with the sandbox:
+## What is new in 2026.089
 
-1. **Exporting to PDF worked, but clicking Open in the confirmation dialog
-   was refused** by macOS — "Neight does not have permission to open …" — for
-   a file Neight had just written. `QDesktopServices.openUrl` does not go
-   through a file engine at all: it asks LaunchServices, which checks the
-   calling process's own access, and Qt holds the grant dormant as a bookmark.
-   The file is now opened through `QFile` first, which wakes the grant, and
-   the handle is held open across the call.
+**A file in OneDrive or Dropbox can now be saved for as long as it is open.**
+That is the whole release.
 
-2. **A file that opened could then fail to save.** The open path used the
-   exact path string the panel returned, then stored the normalised form,
-   which every later save used — so Qt's bookmark lookup missed. The grant's
-   own spelling is now kept and used for writes.
+A user on the live Store build reported that the second save of a file in a
+cloud-synced folder was refused — *Operation not permitted* — and every save
+after it too, recovering only by picking the same file again through Save As.
+Three months of their logs gave the answer. Of 631 sandboxed writes, 47 were
+refused, and **every single refusal was inside `~/Library/CloudStorage`**; not
+one of the 72 writes to an ordinary local folder was ever refused. A grant that
+failed had always served exactly **one** write, a median of 109 seconds
+earlier, and it never recovered on its own — 0 of 30 episodes.
 
-3. **Two Neight windows on one file destroyed each other's work.** Every
-   window is a separate process and both auto-saved to the same path with no
-   coordination. A document is now owned by one window; the second still opens
-   and edits it, says so, and keeps its typing in a recovery copy instead of
-   overwriting. This one is not macOS-specific.
+Those folders are File Provider volumes. Qt's security-scoped file engine
+resolves, starts and stops the scoped access around *every single write*, so
+once the sync service has reconciled the item, the next save is the one that
+gets `EPERM`. Four changes follow from that:
 
-A failed auto-save now also stops, keeps a copy, and says so in a dialog
-rather than a three-second status message.
+1. **Access is pinned.** Neight holds one read-only `QFile` open for as long as
+   a document is open, which keeps the scoped access live so a save never has
+   to re-resolve a bookmark. Every refusal in the field happened at an open, so
+   this alone should remove them.
+2. **Neight mints its own app-scoped bookmarks**, which makes a refusal
+   recoverable *without a Save panel* and without anybody present. This is one
+   of the two things only a signed build can show — the entitlement it needs,
+   `com.apple.security.files.bookmarks.app-scope`, has shipped since 2026.082.
+3. **A refused write is queued and retried**, not announced. There was a modal
+   dialog here, and a Save panel that opened mid-sentence; both for a condition
+   Neight can now usually repair by itself within seconds. The text goes to a
+   copy in Neight's own folder first, the write is retried on a widening
+   schedule, and the window title carries *(not saved yet)* until it lands.
+   Auto-save keeps running. The only dialog left is at closing time.
+4. **Settings › Writing Folders.** Grant Neight a folder once and every file
+   inside it — including files that do not exist yet — can always be saved.
+   It also **restores atomic saves** for those folders, which the per-file
+   sandbox grant cannot do. Offered once on first launch, and declinable.
 
-**Step 7 and steps 9–11 of the test below are the new ones** — everything else
-is the pass you already know.
+### One bug worth naming, because it hid the rest
 
-## Background: what your diagnostic run found
+The code that was supposed to recognise a withdrawn grant compared
+`QFile.error()` against `QFileDevice::PermissionsError` — a value a denied open
+never returns. Qt's `FileError` names the *operation*, not the reason: verified
+against Qt 6, a file denied by `chmod` (EACCES) and one denied by the immutable
+flag (EPERM, which is what a sandbox denial returns) both report `OpenError`.
+So all 24 auto-save failures in those logs arrived as a plain `OSError` and
+took the generic branch — which is why the dialog that exists to explain this
+never appeared, and the recovery it offered was never reached. The 2026.088 fix
+extended that same unreachable comparison to three more stages; its test passed
+only because it mocked `QFile` into returning the value real Qt does not.
+Refusals are now classified by errno, and the tests provoke real `EACCES` and
+`EPERM` denials instead of asserting against a mock.
 
-Your log proved that the Open panel *was* granting access, and that Qt was
-converting the grant into a bookmark in its own store at the same instant
-Neight's Python-level read was denied. The inference you flagged was right:
-Qt 6.11 registers its own security-scoped file engine inside the sandbox, and
-that engine — not the app's code — owns the grant from the moment the panel
-closes. Access exists, but only for I/O that goes through Qt's file classes.
+### Toolchain, for completeness
 
-So the fix was on our side and was exactly your first "where to look next"
-suggestion: **Neight now reads and writes user files through Qt** whenever it
-runs sandboxed. The bookmark machinery you watched fail in 2026.084 is deleted
-— Qt's own store does that job, including across relaunches. The
-launch-dependent sandbox detection you flagged is also fixed
-(`sandbox_check()` instead of the environment variable).
+Qt 6.11.1 → **6.11.3**, Python floor 3.9 → 3.11 (built on 3.14), and
+dependencies now resolve from a committed lock file rather than hand-written
+pins. **Qt 6.12 was tried and rejected**: PySide6 6.12's binding libraries are
+built with a macOS floor of 26.0, so taking it would have dropped every macOS
+below 26 — the tests passed and the bundle built cleanly, which is exactly what
+made it worth catching. The floor below is unchanged at 15.0.
 
-### Why the first attempt still could not save
+## What is live right now, and what this submission carries
 
-Reads went through `QFile` and worked. Writes went through `QSaveFile`, and
-`QSaveFile` cannot work inside the App Sandbox at all. Reading Qt 6.11.1's
-`qsavefile.cpp`, two things compound:
+By this repository's own records the live build is **2026.086**, signed and
+submitted by you on 2026-08-24. **2026.087 and 2026.088 were built but never
+submitted** — please correct us if your App Store Connect history says
+otherwise, because it decides what a Store user is actually jumping from.
 
-- It writes to a temp file **beside** the target, created through a
-  `QTemporaryFileEngine` it constructs *directly* — bypassing
-  `QAbstractFileEngine::create()`, so the security-scoped engine never sees
-  it. The panel grants the chosen *file*, not its *directory*, so creating
-  that sibling is denied.
-- `setDirectWriteFallback(true)` is the documented escape hatch, and it *does*
-  go through the engine — but Qt guards it on `errno == EACCES`. Sandbox
-  denials return **`EPERM`**. The fallback never fires, `open()` returns
-  false, and the user sees "Could not save file".
+So this one submission carries three releases' worth of change. Beyond the
+saving work above, a Store user moving from 2026.086 also gets, from 2026.087:
 
-This build writes with `QFile` opened `WriteOnly|Truncate` on the final path —
-which is precisely what `QSaveFile`'s own `openDirectly()` would have done had
-Qt's errno check let it run. Same door the working read path uses.
+- **Export to PDF, then clicking Open in the confirmation dialog**, which macOS
+  refused for a file Neight had just written. `QDesktopServices.openUrl` asks
+  LaunchServices, which checks the calling process's own access while Qt holds
+  the grant dormant as a bookmark; the file is now opened through `QFile` first,
+  which wakes the grant.
+- **A file that opened could then fail to save**, because the open path used the
+  panel's exact path string but stored the normalised form, which every later
+  save used — so Qt's bookmark lookup missed. The grant's own spelling is kept
+  now.
+- **Two Neight windows on one file destroyed each other's work.** Every window
+  is a separate process and both auto-saved to the same path with nothing
+  coordinating them. A document is now owned by one window; the second still
+  opens and edits it, says so in its title, and keeps its typing in a recovery
+  copy instead of overwriting. Not macOS-specific.
 
-One consequence worth knowing if a user ever reports it: **the sandboxed save
-is not atomic.** It cannot be — the sandbox forbids the write-temp-then-rename
-pattern. A crash during a save can leave the file truncated. Outside the
-sandbox (the direct download, Windows) saving is unchanged and still atomic.
+2026.088's contribution was an attempt at the save bug that did not work, for
+the reason given below; 2026.089 supersedes it entirely.
 
-Both of your corrections to our documents were taken: local reproduction with
-a plain Developer ID / Development signature is now recorded as possible, and
-your `LSMinimumSystemVersion` finding is noted as resolved on your side.
-
-### Other sandbox fixes in the same build
-
-While tracing the save path we swept every other place Neight touches the
-filesystem. Settings were already correct. These were not:
-
-- **Recovery copies and mode presets** were written to `~/Documents/Neight`.
-  Inside the sandbox that is the *container's* Documents — the writes
-  succeeded, but into a folder no user can find and that is deleted with the
-  app. Sandboxed, they now go to Application Support, and every dialog that
-  names the folder shows the resolved path.
-- **PDF export** worked but never checked, so a denied write still showed a
-  success dialog. It now verifies the file was produced.
-- **"View Recovery Folder"** shelled out to `/usr/bin/open`, which a sandboxed
-  process may not exec. It now uses NSWorkspace via Qt.
-- **"Open .md files with Neight"** called Launch Services to set the default
-  handler, which the sandbox forbids. That button is now disabled in the Store
-  build, with a note pointing at Finder's Get Info → Change All instead.
-- **The Open and Save panels** started in `~`, which sandboxed is the
-  container root — an unrecognisable folder where a saved file effectively
-  vanishes. They now start in the user's real Documents.
-
-## What is live right now
-
-Unchanged since 2026-08-22, for
-[`id6800348235`](https://apps.apple.com/app/neight/id6800348235?mt=12): the
-listing shows version **1.0**, minimum **macOS 12.0**, and that build cannot
-open any file. This submission replaces it.
-
-There is still one open question worth answering at upload time: the Store
-says version **1.0**, but the bundle stamps `CFBundleShortVersionString` with
-Neight's own version. If App Store Connect (or your process) maps it to `1.0`,
-just tell us what mapping you use, so a bug report naming a Store version can
-be traced to a build.
+The version-numbering question from last time still stands: the bundle stamps
+`CFBundleShortVersionString` with Neight's own `YYYY.NNN`, and if App Store
+Connect maps that to something else, knowing the mapping would let a bug report
+naming a Store version be traced back to a build.
 
 ---
 
@@ -124,19 +115,18 @@ be traced to a build.
 
 | | |
 |---|---|
-| **Version** | 2026.087 |
+| **Version** | 2026.089 |
 | **Bundle identifier** | `com.murasu.neight` |
 | **Architecture** | Apple Silicon (arm64) only — deliberately no Intel or universal slice |
 | **Minimum macOS** | 15.0 (Sequoia) |
 | **Artifact** | `Neight-mac-arm64-unsigned.app.zip` |
-| **SHA-256** | `5d16a56f0c97f7cef3ceee05970e6d37a900a949a4af2e3fc89063593ea5bb3f` |
+| **SHA-256** | `04f12c5415a7e088536628f2d30bce2cf89f03e1d89d54fd91621c9fc14c0f85` |
 
-> The SHA-256 above is from the actual 2026.087 artifact, taken at build
-> time. Any hash carried over from an earlier build is wrong by definition —
+> The SHA-256 above is from the actual 2026.089 artifact, taken at build time.
+> Any hash carried over from an earlier build is wrong by definition —
 > `buildme_mac_app.sh` produces a new artifact every run.
 
-Verify before you start — the `dist-latest` branch is force-pushed on every
-build and may have moved on:
+Verify before you start:
 
 ```bash
 shasum -a 256 Neight-mac-arm64-unsigned.app.zip
@@ -149,42 +139,40 @@ signature entirely.
 
 ---
 
-## Entitlements: same file, one shifted reason
+## Entitlements: the same file, and one key now carries more weight
 
 **Sign with `Neight.entitlements`, included alongside this document** — the
-same file and the same four keys as the 2026.084 test build:
+same file and the same four keys as 2026.084 and 2026.087:
 
 | Key | Why |
 |---|---|
 | `com.apple.security.app-sandbox` | Required for the Store. |
 | `com.apple.security.files.user-selected.read-write` | Read and write the files the user picks in the Open and Save panels. |
-| `com.apple.security.files.bookmarks.app-scope` | **Qt's file engine mints and redeems security-scoped bookmarks with this.** It is what makes access survive a relaunch. |
+| `com.apple.security.files.bookmarks.app-scope` | Qt's file engine mints and redeems security-scoped bookmarks with this — **and as of this build, so does Neight itself.** It is what lets a withdrawn grant be restored without a panel, and what makes a granted folder last across relaunches. |
 | `com.apple.security.files.bookmarks.document-scope` | Bookmarks tied to a document rather than to the app. |
 
-The bookmarks keys used to be justified by Neight's own bookmark code; that
-code is gone, but the keys stay — they are now what lets *Qt's* engine (the
-one your run caught writing `SecurityScopedBookmarks.plist`) do the same
-minting legitimately. Switching the write path from `QSaveFile` to `QFile`
-does not change this: both go through the same engine.
+Nothing is added and nothing is removed. The app-scope key simply has a second
+user now: the folder grants and the per-file revival both go through
+`CFURLCreateBookmarkData` with `kCFURLBookmarkCreationWithSecurityScope`.
 
 Still deliberately absent, unchanged: any
 `com.apple.security.temporary-exception.files.*`. Please do not add one to get
-a build through.
+a build through. If a write is still refused, the retry queue and the log are
+designed to tell us why, which is more useful than an exception.
 
-Your identity choice is yours: the 2026.084 run showed a Developer ID
-signature engages the sandbox and Powerbox correctly, and the Store submission
-uses your usual `3rd Party Mac Developer Application` / Apple Distribution
-identity as before.
+Your identity choice is yours: the 2026.084 run showed a Developer ID signature
+engages the sandbox and Powerbox correctly, and the Store submission uses your
+usual `3rd Party Mac Developer Application` / Apple Distribution identity as
+before.
 
 ---
 
 ## Rules for handling the bundle
 
-Unchanged, and your 2026.084 run already followed all of them:
+Unchanged:
 
-- **Do not edit anything inside the bundle**, `Info.plist` included — and with
-  your script's `LSMinimumSystemVersion` overwrite fixed, nothing should touch
-  it now. The bundle declares 15.0; it should still say 15.0 when submitted.
+- **Do not edit anything inside the bundle**, `Info.plist` included. The bundle
+  declares 15.0; it should still say 15.0 when submitted.
 - **Do not use `--deep`.** Sign nested code inside-out, as you did.
 - **`--options runtime` is not needed** for a Store build, per your own note.
 - **Do not re-zip with `zip`.** Use `ditto -c -k --sequesterRsrc --keepParent`.
@@ -212,98 +200,76 @@ Expected: all four entitlement keys; `Format` reads
 
 ## Please test before uploading
 
-Unlike 2026.083, this fix *can* be tested by you in minutes, with a locally
-signed build (Developer ID is fine for the test — your 2026.084 procedure
-exactly). On any Mac:
+The full pass is in **`SIGNER-VERIFY-2026.089.md`**, which explains what each
+step is for and how to read the log. A local signed build is enough — Developer
+ID or Apple Development, exactly your 2026.084 procedure. In short:
 
-1. Launch Neight **by double-clicking it in Finder** — not from Terminal. The
-   two launch paths behaved differently in the bug you found, and Finder is
-   how every user launches.
-2. **File > Open** a `.txt` on the Desktop. It must open. This worked in your
-   last run and must keep working.
-3. Open a file inside Dropbox / iCloud Drive / OneDrive.
-4. Edit and **File > Save**. **This is the step that failed for you last
-   time** — it is the one this build exists to fix.
-5. **File > Save As** to a new name, in a different folder. The Save panel
-   should open somewhere recognisable, not inside a `Library/Containers` path.
-6. Leave the window open and edited for one auto-save interval (Settings >
-   Auto-save; set it to the shortest option to avoid waiting). The status bar
-   must say "Auto-saved", not "Auto-save failed".
-7. **File > Export to PDF**. The PDF must actually appear where you put it,
-   **and clicking Open in the confirmation dialog must open it in Preview.**
-   That click is what failed in 2026.086, with a macOS alert saying Neight
-   does not have permission to open the file it had just written.
-8. Quit, relaunch from Finder. With **Continue where you left off** enabled,
-   the file must come back — that is Qt's bookmark store surviving a restart —
-   and **saving it again must still work**.
-9. Keep one file open and save it **several times over several minutes**, with
-   auto-save running between the saves. A user reported a save that worked
-   once and then failed on permissions later in the same session; if that
-   happens here, the auto-save log (below) now records how each write went.
-10. Open **one file in two windows** (File > New Window, then open the same
-    file in it). The second window must say the file is already open, must
-    show "(open in another window)" in its title, and must **not** auto-save.
-    Save from the first window and let the second one's auto-save tick pass:
-    the first window's text must survive. Then save by hand from the second —
-    that is still allowed, and is expected to win.
+1. Launch Neight **by double-clicking it in Finder**, not from Terminal. The
+   two launch paths behaved differently in the bug you found originally.
+2. **File › Open** a `.txt` from Documents, edit, **Save**. Must work exactly as
+   it does in the live Store build.
+3. **Accept the Writing Folders offer** when it appears on first launch and
+   point it at your OneDrive or Dropbox folder. Settings › Writing Folders
+   should then list it with a **✓**. A **⚠** with a reason is the single most
+   useful thing you could report back.
+4. **The release's own test:** save a file into that cloud folder, then keep
+   typing and keep saving — by hand and through auto-save — **over five
+   minutes or more**. That is the window in which the old build failed on the
+   second write. Every save should go through, with no dialog and no panel.
+5. **Export to PDF**, and click **Open** in the confirmation dialog. Must open
+   in Preview. Regression check from 2026.086.
+6. Quit, relaunch from Finder with **Continue where you left off** on. The file
+   must come back and **saving it again must still work** — and the granted
+   folder must still show ✓.
+7. **File › New Window**, open the same file in it. The second window must say
+   so in its title and must not auto-save; a manual save from it is still
+   allowed. Regression check from 2026.087.
 
-    This step is also the one that tests whether a second instance is what
-    broke the save in step 9. All instances share one container and therefore
-    one `SecurityScopedBookmarks.plist`, which Qt writes with no cross-process
-    lock. If saving from the second window makes the *first* window's next save
-    fail, the log will now show it: every line carries its process ID, and each
-    sandboxed write records `lock=held` or `lock=not-held`.
-
-11. **File > New Window.** Does a second window open at all in the signed
-    build — with its own Dock presence and menu bar — and can it open a file
-    through its own panel? New Window spawns a *separate process*
-    (`subprocess.Popen` on the bundle's own binary), and whether that works
-    under the Store sandbox has never been confirmed. Step 10 depends on it,
-    and so does the leading theory for the step 9 failure: if a second instance
-    cannot start, two instances cannot be what broke the save.
-
-If any step fails, run once with `NEIGHT_SANDBOX_DIAG=1` as you did for
-2026.084 and send the log — same location:
+Then send back two things: **Help › Debug Info**'s **SAVING** section, and the
+auto-save log from
 
 ```
-~/Library/Containers/com.murasu.neight/Data/Library/Application Support/Neight/sandbox-diagnostics.log
+~/Library/Containers/com.murasu.neight/Data/Library/Application Support/Neight/neight_autosave_<date>.log
 ```
 
-It now narrates the Qt read/write path instead of the bookmark path, and names
-the stage that failed (open / write / flush / close) with Qt's own error
-string — so one log should be enough to place any remaining problem exactly.
+Every write appends one line naming the route it took — `folder-grant` (atomic,
+best case), `qfile` (Qt's grant resolved, as in every previous build),
+`qfile-revived` (**the new mechanism working**: refused, then restored with no
+panel), `python-fallback`, or `denied (...)` — along with
+`writes-since-grant=`, the field that found the bug. High numbers there mean
+grants are surviving, which is the whole point of the release.
 
-For step 9 send the **auto-save log** as well, from the same folder. Every
-sandboxed write now appends a `SANDBOX SAVE:` line to it whether or not
-diagnostics are on, naming which door the write took (`qfile` = Qt's bookmark
-resolved, `python-fallback` = it did not but a process-wide grant covered the
-file, `denied` = neither), which thread wrote, and how many writes that grant
-had already served.
-
-If all eleven steps pass, upload.
+If anything fails, run once with `NEIGHT_SANDBOX_DIAG=1` and send
+`sandbox-diagnostics.log` from the same folder.
 
 ---
 
 ## Context you may want
 
-- **The functional changes since the live 2026.086** are the three listed at
-  the top, plus the louder auto-save failure. Nothing else changed behaviour.
-  The macOS 15.0 floor work is carried forward.
-- **Not yet exercised on Windows.** Neight ships on the Microsoft Store too,
-  and the document-ownership change affects both platforms; it has been run on
-  macOS and Linux only. Irrelevant to your signing, noted for completeness.
-- **The app makes no network calls on its own.** It never checks for updates
-  or contacts a server unless the user clicks something. Worth knowing if App
+- **Nothing outside saving changed.** No new UI beyond the Writing Folders
+  entry in Settings, no new permissions, no new network behaviour.
+- **The app makes no network calls on its own.** It never checks for updates or
+  contacts a server unless the user clicks something. Worth knowing if App
   Review asks.
-- **Neight is a Tamil and English text editor**, PySide6 (Qt 6) on Python
-  3.14, single-window, document-based. It declares plain-text and Markdown
-  document types so it appears in Finder's **Open With**.
-- **Version numbering.** `YYYY.NNN` — `2026.087` is the 87th build of 2026,
+- **Verified off the sandbox before this reached you:** 1,112 regression
+  checks on Python 3.14 with Qt 6.11.3, including a replay of the field failure
+  pattern end to end — a grant that dies after one write, every time — which
+  now recovers with zero dialogs and zero panels. Real `EACCES` and `EPERM`
+  denials are provoked rather than mocked. What cannot be tested there is
+  whether macOS vends Neight an app-scoped bookmark at all, which is step 3
+  above.
+- **Not yet exercised on Windows.** The retry and rename changes affect both
+  platforms; a Windows build of this commit is being made in parallel.
+  Irrelevant to your signing, noted for completeness.
+- **Neight is a Tamil and English text editor**, PySide6 (Qt 6) on Python 3.14,
+  single-window, document-based. It declares plain-text and Markdown document
+  types so it appears in Finder's **Open With**.
+- **Version numbering.** `YYYY.NNN` — `2026.089` is the 89th build of 2026,
   not a semantic version.
 - **Full reference:** `packaging/MAC-APP-STORE-SIGNING.md` in the repository,
   which this document condenses. The live listing is at
   <https://apps.apple.com/app/neight/id6800348235?mt=12>.
 
-Questions are welcome and cheaper than a rejected submission — and the
-diagnostic round trip you did is what made this a one-line-of-reasoning fix
-instead of another guess. Thank you.
+Questions are welcome and cheaper than a rejected submission. Thank you — the
+log from your 2026-08-23 run is what made this diagnosable at all, and the same
+kind of log is all that is needed again.

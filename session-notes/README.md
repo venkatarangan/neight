@@ -38,3 +38,5 @@ file, and by these instead for anything current:
 | 2026-08-23 | [`QSaveFile` cannot work in the sandbox; every macOS file pathway swept](2026-08-23-sandbox-save-sweep.md) |
 | 2026-08-23 | [Windows handoff: the sandbox fix is macOS-only, verified](2026-08-23-windows-handoff.md) |
 | 2026-08-24 | [Two sandbox holes 2026.086 left open; a document lock so two instances stop overwriting each other; a sandbox compliance audit](2026-08-24-store-open-and-save-permission.md) |
+| 2026-09-06 | [A withdrawn sandbox grant reported the wrong error — the misclassification found, the root cause not yet](2026-09-06-sandbox-save-permission-misclassification.md) |
+| 2026-12-11 | [Root cause found in three months of logs: saving rewritten around one owner with retries and folder grants; toolchain moved to uv](2026-12-11-durable-saves-and-uv-toolchain.md) |

@@ -101,13 +101,32 @@ Nothing here changes how Neight behaves; it changes what a build is made of,
 and all of it is verified by the same 1,112 regression checks — including the
 798 caret-geometry assertions that a Qt minor release is most likely to break.
 
-- **Qt 6.12.1**, up from 6.11.1, with Markdown 3.11.4 and Pygments 2.21.
+- **Qt 6.11.3**, up from 6.11.1, with Markdown 3.11.4, Pygments 2.21 and
+  PyInstaller 6.22.3.
+- **Qt 6.12 was tried and rejected, because it would have dropped every macOS
+  below 26.** **[macOS]** PySide6's own binding libraries carry the macOS floor
+  of the SDK they were built with, and 6.12.0 moved it from 15.0 to 26.0. The
+  tests all passed on 6.12.1 and the bundle built cleanly — which is exactly
+  why this is worth writing down: nothing failed, the app would simply have
+  stopped launching for anyone not on the newest macOS, and the wheel's own
+  platform tag (`macosx_14_0`) does not say so. Only `LC_BUILD_VERSION` does,
+  which the build script reads from the finished bundle rather than trusting
+  the spec's claim. 6.11.3 keeps the 15.0 floor.
 - **Python 3.11 is now the floor**, up from 3.9, which the dependencies
-  required and the code had already quietly started to assume.
+  required and the code had already quietly started to assume. The ceiling is
+  3.14, which is PySide6 6.11's.
+- **A build whose macOS floor rose now fails instead of warning.** **[macOS]**
+  The script has measured the real floor of the finished bundle since 2026.083,
+  but it corrected the claim and carried on signing and zipping — so the one
+  line that knew the app had just stopped running on older macOS arrived in the
+  middle of several hundred lines of PyInstaller output. It now refuses, names
+  the binaries responsible, and leaves the bundle unsigned so it cannot be
+  handed over or published by accident; `--allow-floor-raise` says the new
+  floor is intended. This is the check that caught Qt 6.12.
 - **[uv](https://docs.astral.sh/uv/) replaces pip**, and the four
   `requirements*.txt` files are replaced by `pyproject.toml` plus a committed
   `uv.lock`. The hand-written pins they held covered four package names; the
-  lock covers all 29, so what CI tests and what a release links against are
+  lock covers all 27, so what CI tests and what a release links against are
   now the same thing by construction rather than by diligence. The constraints
   in `pyproject.toml` allow patch releases of the tested Qt minor and nothing
   beyond it — a Qt minor upgrade stays a deliberate act, because it can change

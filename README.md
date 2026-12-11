@@ -288,7 +288,7 @@ Neight is a personal project, vibe-coded with AI assistance and brewed at [venka
 
 [DEVELOPER.md](DEVELOPER.md) covers everything you need to build, run, or understand Neight's internals:
 
-- Running from source and requirements
+- Running from source with [uv](https://docs.astral.sh/uv/), and the dependency set
 - Building distributables on Windows and macOS
 - Architecture overview and project layout
 - Performance design choices

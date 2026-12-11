@@ -56,7 +56,7 @@ Windows and [macOS](#macos) for the Mac.
 - Python 3.11+ (`requires-python = ">=3.11,<3.16"`; the upper bound is
   PySide6's). uv installs a matching interpreter itself — **but a macOS release
   build has one extra requirement on it, below.**
-- PySide6 / shiboken6 6.12.x (Qt 6)
+- PySide6 / shiboken6 6.11.x (Qt 6) — **not 6.12**, see below
 - Markdown 3.11.x, Pygments 2.21.x
 
 Dependencies are declared in [pyproject.toml](pyproject.toml) and pinned
@@ -70,6 +70,24 @@ the four names someone remembered to pin by hand.
 release can change text layout, cursor geometry and Tamil shaping without a
 line of Neight changing, so it is followed by the cross-platform checks, not
 merged on the strength of CI alone.
+
+**Qt is held at 6.11 on purpose, and the reason is macOS.** PySide6's binding
+libraries carry the macOS floor of the SDK they were built against, and 6.12.0
+moved it from 15.0 to 26.0 — read straight out of the published wheels:
+
+| PySide6 | `minos`, both architectures |
+|---|---|
+| 6.11.1 (what 2026.088 shipped) | 15.0 |
+| 6.11.2, 6.11.3 | 15.0 |
+| 6.12.0, 6.12.1 | **26.0** |
+
+So taking 6.12 is not a dependency upgrade, it is dropping every macOS below
+26. It was tried for 2026.089 — the suite passed on Qt 6.12.1 and the bundle
+built cleanly, which is the point: nothing fails, the app simply stops
+launching for anyone who has not upgraded macOS. The wheel *tags* do not say
+this either (6.12.1's reads `macosx_14_0`); only `LC_BUILD_VERSION` does,
+which is why the build script reads it from the finished bundle. 6.11.3, the
+last patch of that minor, is where the lock sits.
 
 The groups are kept apart so that no environment carries more than it needs:
 
@@ -341,7 +359,7 @@ Apple Silicon only: the spec sets `target_arch='arm64'` and
 
 **Never build with Homebrew's interpreter.** The interpreter sets the bundle's
 macOS floor, and it is the single most consequential choice here. The real floor
-is the highest `minos` among the bundled binaries: PySide6 6.12's own bindings
+is the highest `minos` among the bundled binaries: PySide6 6.11's own bindings
 are built for 15.0, so nothing lower is reachable without changing Qt — but
 Homebrew's Python is compiled for the macOS running it and drags the floor up to
 that, which is how 2026.081 and 2026.082 shipped bundles almost nobody could
@@ -358,9 +376,20 @@ otool -l "$(uv python find 3.14)" \
   | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print;exit}'
 ```
 
-Anything reporting the current macOS version is Homebrew's. Confirm the floor
-of the finished bundle too — the script does this itself and refuses to publish
-a bundle whose floor exceeds the declared `LSMinimumSystemVersion`.
+Anything reporting the current macOS version is Homebrew's. The script also
+measures the finished bundle — the highest `minos` across every Mach-O in it —
+and **refuses to go any further** if that exceeds the spec's declared
+`LSMinimumSystemVersion`, leaving `dist/Neight.app` unsigned and unzipped so it
+cannot be handed over or published by accident. It names the binaries
+responsible, because the two causes want opposite responses: a wrong
+interpreter is a mistake to fix, while a dependency that raised its own floor
+is a decision about which users to drop.
+
+`--allow-floor-raise` is how you say the new floor is intended; it corrects the
+plist and continues, and the spec should then be updated so the next build
+needs no flag. This check used to print a warning and carry on, which is how
+2026.089 nearly shipped a macOS-26-only bundle: every test passed, the bundle
+built cleanly, and the one line that knew was buried in PyInstaller's output.
 
 Build from the `build` group and nothing wider, because PyInstaller's hooks
 bundle any optional package they can import:
@@ -408,8 +437,11 @@ signer's machine, not here; this repository only produces the unsigned bundle.
 [`packaging/Neight.entitlements`](packaging/Neight.entitlements) is the source
 of truth; the signer passes it to `codesign --entitlements`. It declares
 `app-sandbox`, `files.user-selected.read-write`, and both
-`files.bookmarks.*` keys — the last two are required **even though Neight mints
-no bookmark itself**, because Qt's file engine does it on the app's behalf.
+`files.bookmarks.*` keys. Qt's file engine mints bookmarks on the app's behalf,
+and **since 2026.089 Neight mints its own as well** — the folder grants and the
+panel-free revival of a withdrawn file grant both go through
+`CFURLCreateBookmarkData` with `kCFURLBookmarkCreationWithSecurityScope`, so
+`files.bookmarks.app-scope` now has two users rather than one.
 Deliberately absent: any `temporary-exception.files.*` key, which would ask App
 Review for standing access to the user's home directory to run a text editor.
 
@@ -419,11 +451,36 @@ and a double hyphen inside an XML comment breaks `codesign` with only
 `AMFIUnserializeXML: syntax error near line N` — hence the `plutil` and
 `xmllint` checks at the top of the build script.
 
-To hand a build over, send the zip with
-[`packaging/HANDOVER-MAC-APP-STORE.md`](packaging/HANDOVER-MAC-APP-STORE.md) and
-the entitlements file — all three are also on `dist-latest` — **refreshing the
-artifact SHA-256 in that document first**. Confirm what a signed bundle actually
-carries with `codesign -d --entitlements :- /Applications/Neight.app`.
+To hand a build over, assemble one zip — **refreshing the artifact SHA-256 in
+the handover first**, because the build script produces a new artifact every
+run and a stale hash is worse than none:
+
+```bash
+shasum -a 256 dist/Neight-mac-arm64-unsigned.app.zip   # paste into the handover
+
+V="$(grep -m1 '^VERSION' neight.py | cut -d'"' -f2)"
+rm -rf dist/signer-handover && mkdir -p dist/signer-handover
+cp dist/Neight-mac-arm64-unsigned.app.zip \
+   packaging/SIGNER-README-FIRST.md \
+   packaging/HANDOVER-MAC-APP-STORE.md \
+   packaging/SIGNER-VERIFY-${V}.md \
+   packaging/Neight.entitlements  dist/signer-handover/
+(cd dist/signer-handover && zip -q -X -r "../Neight-${V}-for-signing.zip" .)
+```
+
+`SIGNER-README-FIRST.md` is the orientation page: it names the read order and
+the six steps, so whoever — or whatever — does the signing is not reading a
+release narrative to find out which file to pass to `codesign`. The
+`SIGNER-VERIFY-<version>.md` is written per release and says what only a signed
+build can show; write a new one rather than editing the last.
+
+`Neight-*-for-signing.zip` and `dist/signer-handover/` are both in
+`.gitignore`. Everything in the zip is either committed (the three documents,
+the entitlements) or reproducible (the build), so the zip itself is never worth
+keeping.
+
+Confirm what a signed bundle actually carries with
+`codesign -d --entitlements :- /Applications/Neight.app`.
 [`packaging/MAC-APP-STORE-SIGNING.md`](packaging/MAC-APP-STORE-SIGNING.md) holds
 the procedure, the signing rules, and the open items with the signer.
 
@@ -711,8 +768,10 @@ packaging/             — the PyInstaller specs the build scripts use:
                          Also: Neight.entitlements (the Mac App Store sandbox
                          entitlements, applied by the signer, not by this repo's
                          build), MAC-APP-STORE-SIGNING.md and
-                         HANDOVER-MAC-APP-STORE.md (sent to the signer with a
-                         build), SIGNER-DIAGNOSTIC-RUN.md with its answered
+                         HANDOVER-MAC-APP-STORE.md and SIGNER-README-FIRST.md
+                         plus a per-release SIGNER-VERIFY-<version>.md (the
+                         three documents sent to the signer with a build),
+                         SIGNER-DIAGNOSTIC-RUN.md with its answered
                          SIGNER-DIAGNOSTIC-2026.084-RESULTS.md and the redacted
                          sandbox-diagnostics-2026.084.txt — the run that found
                          the sandbox root cause; plus
