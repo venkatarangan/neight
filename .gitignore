@@ -11,6 +11,13 @@ __pycache__/
 # DEVELOPER.md.
 dist/
 
+# Personal working notes for a release in flight -- what to send the signer,
+# what to ask for back, which commands come next.  Deliberately not committed:
+# it is a to-do list for one person at one moment, and everything in it that
+# outlives the release belongs in CHANGELOG.md, DEVELOPER.md or a session note
+# instead.
+NEXT-STEPS-*.md
+
 # The bundle handed to the signer: the unsigned .app plus the handover and the
 # entitlements, zipped together for one person.  It lives under dist/ and is
 # therefore already ignored; named again here because it is the one artifact
