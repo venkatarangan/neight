@@ -7,6 +7,85 @@ Anything untagged is cross-platform.
 
 ---
 
+## 2026.089 — 2026-12-11
+
+### Fixed
+
+- **A file in OneDrive or Dropbox can be saved for as long as it is open.**
+  **[macOS]** In the Store build, the second save of a file in a cloud-synced
+  folder was refused with *Operation not permitted*, and every save after it
+  too — recovering only by picking the same file again through Save As. Three
+  months of one user's logs (631 sandboxed writes, 47 refused) say what was
+  happening: every refusal was inside `~/Library/CloudStorage`, and none of the
+  72 writes to ordinary local folders was ever refused; a grant that failed had
+  always served exactly **one** write, a median of 109 seconds earlier; and it
+  never recovered on its own — 0 of 30 episodes. Those folders are File
+  Provider volumes, and Qt's security-scoped engine resolves, starts and stops
+  the access around *every single write*, so the first save after a sync is the
+  one that fails. Neight now holds one read-only handle open for as long as a
+  document is open, which keeps the access live so a save never has to
+  re-resolve anything, and it mints its own app-scoped bookmarks — which makes
+  a refusal recoverable without a panel, and without anybody present.
+
+- **A refused save was never recognised as a refusal.** **[Both]** The write
+  path decided "macOS withdrew this permission" by comparing `QFile.error()`
+  with `QFileDevice::PermissionsError` — a value a denied open never returns.
+  Qt's `FileError` names the operation, not the reason: verified against Qt 6,
+  a file denied by `chmod` (EACCES) and one denied by the immutable flag
+  (EPERM, the errno a sandbox denial returns) both report `OpenError`. So all
+  24 auto-save failures in those logs arrived as a plain `OSError` and took the
+  generic branch, which is why the dialog that exists to explain this never
+  appeared and the recovery it offered was never reached. The 2026.088 fix
+  extended that same unreachable comparison to three more stages; its test
+  passed only because it mocked `QFile` into returning the value real Qt does
+  not. Refusals are now classified by errno, and the test provokes real
+  `EACCES` and `EPERM` denials instead of asserting against a mock.
+
+- **An occasional Windows save failure.** **[Windows]** The atomic write
+  renamed its temp file over the target exactly once, with no retry. OneDrive
+  uploading the file you just saved, Defender scanning it or the search indexer
+  reading it holds the target for a fraction of a second, and `MoveFileEx`
+  refuses outright while it does — so one unlucky millisecond was reported as a
+  failed save. Both the temp-file creation and the rename now retry, widening
+  from 50 ms over about a second and a half.
+
+### Changed
+
+- **A save that cannot go through is retried instead of announced.** **[Both]**
+  Three code paths used to write your file, each with its own idea of what to
+  do when a write did not land: a modal dialog that stopped auto-save, or a
+  Save panel opened on your behalf mid-sentence. Both for a condition Neight
+  can now usually repair by itself within seconds. There is one owner now, and
+  one rule: your current text goes to a copy in Neight's own folder where
+  nothing can refuse it, the write is retried on a widening schedule (5s, 15s,
+  45s, 2m, then every 5m), and the state is shown in the status bar and as
+  `(not saved yet)` in the window title — which, unlike a status message, is
+  still there when you look back. Auto-save keeps running. When an attempt
+  succeeds the file catches up and the copy is cleaned up. The only dialog left
+  is at closing time, and only after one more attempt has failed. The one thing
+  still worth interrupting for is a document whose text could not even be
+  copied, because then the window holds the only version of it.
+
+- **Emergency copies no longer accumulate.** **[Both]** One copy per episode,
+  refreshed in place as you keep typing, rather than a new timestamped file on
+  every failed attempt.
+
+### Added
+
+- **Settings › Writing Folders.** **[macOS]** Grant Neight a folder once and
+  every file inside it — including files that do not exist yet — can always be
+  saved, whatever the sync service does to them. It also restores atomic saves
+  in the Store build for those folders, which the sandbox otherwise forbids.
+  Offered once on the first launch of this version, and declinable: everything
+  works without it, just with retries behind the scenes. The entitlements this
+  needs have shipped since 2026.082.
+
+- **Help › Debug Info now explains the saves.** **[Both]** Whether a write is
+  queued and where the text is kept, how many writes the current permission has
+  served, which permission is carrying the file you have open, and the state of
+  every granted folder. The auto-save log records the route each write took, so
+  a report from a signed build can be read rather than guessed at.
+
 ## 2026.088 — 2026-09-06
 
 ### Fixed

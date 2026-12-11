@@ -433,9 +433,32 @@ are load-bearing:
   one, and the panel grants the chosen *file*, not its *directory*; its
   `setDirectWriteFallback` escape hatch is guarded on `errno == EACCES` while
   sandbox denials return `EPERM`, so it never fires.
-- **The sandboxed save is not atomic**, and cannot be — the sandbox forbids
-  write-temp-then-rename. `_atomic_write_text` is untouched everywhere else. Do
-  not reintroduce a temp file here; it is denied, not slow.
+- **The sandboxed save is not atomic** *unless the file is inside a folder the
+  user granted* — the sandbox forbids write-temp-then-rename for a per-file
+  grant, because the panel grants the chosen *file*, not its directory. With a
+  folder grant the directory is writable and `_write_user_text` goes back to
+  `_atomic_write_text`. Do not reintroduce a sibling temp file on the per-file
+  path; it is denied, not slow.
+- **A per-file grant in a cloud folder will be withdrawn.** Measured, from one
+  user's logs: 47 refusals in 631 sandboxed writes, every one of them inside
+  `~/Library/CloudStorage`, none in an ordinary folder; a grant that failed had
+  always served exactly one write, a median of 109s earlier; and it never
+  recovered on its own (0 of 30 episodes). Those folders are File Provider
+  volumes, and Qt's engine resolves, starts and stops the scoped access around
+  *every single operation*, so the first write after a sync is the one that
+  fails. Two consequences, both implemented in `_SandboxGrants`:
+  **pin the access** (one read-only `QFile` held open per document, so a save
+  never re-resolves a bookmark) and **own the bookmarks** (app-scoped
+  security-scoped bookmarks minted while access is live, which is the condition
+  the removed 2026.086 ctypes layer could not meet).
+- **Never classify a refusal with `QFile.error()`.** It names the operation, not
+  the reason: a denied open is `OpenError`, for `EACCES` and `EPERM` alike, and
+  `PermissionsError` is a value a denied open never returns. Use `_is_denied`,
+  which reads the errno. The previous code compared against `PermissionsError`
+  and so recognised none of 24 real refusals, and the test that was supposed to
+  cover it passed only because it mocked `QFile.error()` into returning that
+  value. `tests/test_sandbox_qt_io.py` now provokes real `EACCES` and `EPERM`
+  denials with `chmod` and `chflags uchg`.
 
 **2. `Path.home()` is the container, not the user's home.** `HOME` is redirected
 to `~/Library/Containers/com.murasu.neight/Data/`, so `~/Documents/Neight/` is a
@@ -583,11 +606,48 @@ Key optimizations:
 
 Sentence count is calculated from sentence-ending punctuation rather than grammar analysis. Neight splits text on common boundaries (`.`, `!`, `?`, and several Unicode equivalents), ignores empty fragments, and counts what remains. Lightweight, fast, and practical for mixed-language drafts.
 
+### Saving: one owner, and a queue
+
+`DocumentSaver` owns every write of the user's file. Before it existed, three
+paths wrote one — the manual save, the autosave worker and the failure copy —
+each with its own idea of what to do when a write did not land, and whichever
+got there first decided what the user saw. A modal dialog and a Save panel both
+appeared, for a condition the application can now usually repair by itself.
+
+The rule it enforces: **a write that does not land is queued, not announced.**
+The current text goes to one emergency copy in the app's own folder (rewritten
+in place on each attempt, so a bad afternoon leaves one file and not thirty),
+the write is retried on a widening schedule (5s, 15s, 45s, 2m, then every 5m),
+and the state is carried by the status bar and a `(not saved yet)` marker in the
+title. Autosave keeps running. The only dialog is at closing time, in
+`_maybe_save_changes`, and even then one more attempt is made first — the usual
+cause is a permission that has come back.
+
+`_write_user_text` is the single door to the disk, and picks a strategy in
+order: a granted folder's atomic write, Qt's per-file grant (with
+`_SandboxGrants.revive_file` as the silent recovery behind a refusal), or plain
+POSIX with retries. Every write logs which door it took, which is what makes a
+field report readable — `route=folder-grant` means the durable permission
+carried it, `route=qfile-revived` means it had been refused and Neight got its
+own access back without troubling anybody, and `route=denied (...)` means it is
+queued.
+
 ### Autosave watchdog and diagnostic log
 
-If an auto-save write fails or a watchdog detects a hung write thread (e.g., on a slow or disconnected network drive), Neight appends a timestamped entry to a diagnostic log file in the same folder as `settings.json`.
+Neight appends a timestamped line to a diagnostic log in the same folder as
+`settings.json` for every sandboxed write, every retry, every queued write and
+every watchdog firing. The watchdog releases a write whose thread has stopped
+answering (a disconnected network drive, a wedged sync client) after twice the
+autosave interval, at minimum four minutes, invalidating its snapshot so it can
+never land on top of newer text afterwards.
 
-The log is named with today's date: `neight_autosave_YYYY-MM-DD.log`. A new file is started each calendar day, so no single log file grows unbounded. Days with no errors produce no file at all.
+The log is named with today's date: `neight_autosave_YYYY-MM-DD.log`. A new file
+is started each calendar day, so no single log file grows unbounded.
+
+Reading one: `writes-since-grant` is the field that found the cloud-folder bug —
+a grant that was about to die had always served exactly one write. `attempt`
+counts retries of a queued write. `owns-document` is the advisory lock, so two
+windows on one file can be told apart.
 
 ### Settings validation
 

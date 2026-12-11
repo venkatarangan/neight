@@ -235,6 +235,67 @@ This is especially useful when searching for linebreaks, paragraph separators, o
 
 ---
 
+## When a Save Cannot Go Through
+
+Saving can be refused for reasons that have nothing to do with you: a cloud
+folder that has just synced the file and withdrawn the app's permission to it, a
+file another program is holding open for a moment, an antivirus scanner that got
+there first. Neight treats these as something to get past, not something to
+report.
+
+What happens, in order:
+
+1. **A copy of your current text is written immediately**, into Neight's own
+   folder — a place no permission can be withdrawn from. The file is named
+   `unsaved-<your file's name>-<timestamp>.txt`.
+2. **The save is retried in the background**, after 5 seconds, then 15, 45, two
+   minutes, and every five minutes after that. Each attempt uses your *current*
+   text, not the version that failed.
+3. **The status bar says `Not saved yet`**, and the window title gains
+   `(not saved yet)` — which stays there, unlike a status message, so you can
+   tell at a glance even if you looked away.
+4. **When an attempt succeeds**, the file catches up, the status bar says so,
+   the title marker disappears, and the emergency copy is deleted.
+
+Auto-save keeps running throughout, and nothing interrupts you. If you close the
+window while a save still has not gone through, Neight tries once more and only
+then asks, offering **Save As…**, **Close Anyway**, or **Cancel**.
+
+On Windows this is usually a brief lock from OneDrive, Dropbox or a virus
+scanner, and the retries absorb it so quickly you will not see the message at
+all.
+
+## Writing Folders (Mac App Store build only)
+
+**Settings → Writing Folders**
+
+In the Mac App Store build Neight is sandboxed, which means macOS grants it
+permission one file at a time, as you pick each file. For files in a cloud
+folder — OneDrive, Dropbox, iCloud Drive — that permission does not last: when
+the sync service reconciles the file, the permission for it stops working, and
+measurements from real use show this usually happens within a couple of minutes
+of the first save.
+
+Granting a *folder* fixes it properly. A folder permission covers everything
+inside it, including files that do not exist yet, and it survives the sync
+service touching them. It also makes saves in that folder **atomic** again —
+written to a temporary file and renamed into place, so a crash can never leave
+a half-written file.
+
+- Neight offers this once, the first time you run the version that introduced
+  it. You can decline; everything still works, with the retries described
+  above.
+- Add or remove folders at any time from **Settings → Writing Folders**. A
+  **✓** means the folder is active; a **⚠** means macOS would not give a
+  lasting permission for it, and the reason is shown next to it.
+- Choosing a high-level folder covers everything beneath it — pointing Neight at
+  your OneDrive or Dropbox root once is usually all that is needed.
+- **Help → Debug Info** shows which permission is carrying the saves for the
+  file you have open.
+
+Nothing here applies to Windows, to Linux, or to the direct macOS download:
+those are not sandboxed and can always write wherever you can.
+
 ## Recovery Copies for Unsaved Documents
 
 When you have typed content but have not yet named or saved the file, Neight silently keeps a recovery copy on every autosave tick. This means your work is protected even before you ever press `Ctrl+S`.

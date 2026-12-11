@@ -120,7 +120,8 @@ Additional screenshots are in the [screenshots](screenshots) folder.
 
 - **Gutter line numbers** (`Ctrl+Shift+L`) — paragraph-level line numbers like a code editor
 - **Adjustable margins and line spacing** — five spacing presets (Condensed through Triple); viewport padding is added automatically so lines never clip at the window edge
-- **Auto-save** at configurable intervals (2, 5, 15 or 30 minutes, or off) — writes run on a background thread and never cause a visible pause. They are atomic everywhere except in the Mac App Store build, where the sandbox does not permit the write-temp-then-rename pattern atomicity needs.
+- **Auto-save** at configurable intervals (2, 5, 15 or 30 minutes, or off) — writes run on a background thread and never cause a visible pause. They are atomic (written to a temp file and renamed into place, so a crash can never leave a half-written file) everywhere except in the Mac App Store build, where the sandbox forbids that pattern — unless you have granted Neight the folder, in which case it is atomic there too. See **Writing Folders** in [ADVANCED.md](ADVANCED.md).
+- **A save that fails is retried, not announced.** If the system refuses a write — a cloud-synced folder that has withdrawn permission, a file another program is holding for a moment — Neight keeps a copy of your text where nothing can refuse it, retries in the background on a widening schedule, and says *Not saved yet* in the status bar and the window title. No dialog interrupts your typing, and nothing asks you to save the file again by hand. You are only asked about it if you close the window while a save still has not gone through.
 - **Recovery copies for unsaved documents** — if you have typed text but not yet named the file, Neight silently writes a recovery copy to `~/Documents/Neight/` on every autosave tick. The recovery file is cleaned up automatically the moment you save, open another file, or start a new document. Use **File → View Recovery Folder** to open the folder, and **File → Empty Recovery Folder** to delete old copies. *(In the Mac App Store build, from 2026.086, these live in `~/Library/Application Support/Neight/` instead — sandboxed apps cannot use your real Documents folder. **View Recovery Folder** always takes you to the right place.)*
 - **Smart suggested filename** — when you press `Ctrl+S` on an unsaved document, the save dialog opens pre-filled with a name derived from the first words of your text (up to 4 words, max 100 characters). Accept it, edit it, or choose a different location — the dialog behaves exactly as usual.
 - **Continue where you left off** — reopens your last file at startup (toggleable under Settings)
@@ -191,7 +192,7 @@ See [ADVANCED.md](ADVANCED.md) for the full settings applied by each mode, and f
 | **Markdown** | Preview, Refresh Preview, and all Markdown insertion shortcuts — headings, lists, formatting, links, tables |
 | **Format** | Font, Word Wrap |
 | **View** | Line Spacing, Margins, Gutter Line Numbers, Word Index Overlay, Auto-Hide Scrollbar, Partial Word Highlighting, Status Bar controls |
-| **Settings** | Continue where you left off, Appearance, Save Current Settings to (Writer Mode Preset / Techie Mode Preset), Language Switch, Auto-Save Interval |
+| **Settings** | Continue where you left off, Appearance, Save Current Settings to (Writer Mode Preset / Techie Mode Preset), Language Switch, Writing Folders (Mac App Store build), Auto-Save Interval |
 | **Help** | Writer (சொல்வெளி) Mode, Techie (நுட்பர்) Mode, Neight on GitHub, About, Debug Info |
 
 ---
@@ -238,6 +239,8 @@ See [ADVANCED.md](ADVANCED.md) for the full settings applied by each mode, and f
 - **Language Switch configuration** — choose which two layouts to switch between
 - **Appearance settings** — theme options, custom colors, overlay opacity and color controls
 - **Unicode tools** — NFC normalization and partial word highlighting details
+- **When a save cannot go through** — what Neight does instead of interrupting you, and where your text is kept meanwhile
+- **Writing Folders** — granting the Mac App Store build a folder once, so a cloud-synced file never loses permission mid-session
 - **Settings and file locations** — where `settings.json` lives, how to reset, autosave logs
 - **Recovery folder** — where silent recovery copies of unsaved documents are stored, how to view and empty it
 - **Known Tamil text navigation issue** in Qt

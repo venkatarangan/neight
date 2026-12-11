@@ -28,7 +28,7 @@ from typing import Optional
 from urllib.parse import quote_plus
 
 # Version information
-VERSION = "2026.088"
+VERSION = "2026.089"
 
 DEFAULT_GOOGLE_SEARCH_URL_PREFIX = "https://www.google.com/search?q="
 DEFAULT_SORKUVAI_SEARCH_URL_PREFIX = "https://sorkuvai.tn.gov.in/?q="
@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QPushButton, QVBoxLayout, QHBoxLayout, QGridLayout,
     QProgressBar, QDialogButtonBox, QButtonGroup, QRadioButton, QTextEdit, QComboBox,
     QMenu, QCheckBox, QStyle, QSpinBox, QColorDialog, QPlainTextDocumentLayout, QToolTip,
-    QSplitter, QTextBrowser
+    QSplitter, QTextBrowser, QListWidget, QListWidgetItem
 )
 # In Qt6/PySide6, QAction and QShortcut live in QtGui (moved from QtWidgets in Qt5)
 from PySide6.QtGui import QKeySequence, QPainter, QFont, QFontDatabase, QTextCursor, QTextBlockFormat, QAction, QShortcut, QColor, QPalette, QGuiApplication, QTextDocument, QDesktopServices, QIcon, QFileOpenEvent
@@ -1053,9 +1053,12 @@ def _is_transient(exc: BaseException) -> bool:
     """
     if getattr(exc, "errno", None) in _TRANSIENT_ERRNOS:
         return True
-    if sys.platform == "win32":
-        return getattr(exc, "winerror", None) in _WINDOWS_BUSY_WINERRORS
-    return False
+    # Keyed on the attribute rather than on sys.platform: winerror only exists
+    # on exceptions Windows raised, so the two are equivalent in production,
+    # and this way the behaviour can be tested from any machine -- which
+    # matters for a retry that only ever runs on the platform the person
+    # fixing it is least likely to be sitting at.
+    return getattr(exc, "winerror", None) in _WINDOWS_BUSY_WINERRORS
 
 
 def _retry_briefly(operation, *, attempts: int = 6, first_delay: float = 0.05,
@@ -1696,7 +1699,7 @@ class _SandboxGrants:
     _MAX_REMEMBERED_FILES = 64
 
     def __init__(self):
-        self._store: Optional[Path] = None
+        self._store_factory = None
         self._logger = None
         self._folders: list = []        # [{path, bookmark, access, verified, note}]
         self._files: dict = {}          # grant path -> {bookmark, seen}
@@ -1705,10 +1708,26 @@ class _SandboxGrants:
         self._loaded = False
 
     # -- plumbing ----------------------------------------------------------
-    def attach(self, store: Path, logger=None) -> None:
-        """Point the registry at its file and at the window's log."""
-        self._store = store
+    def attach(self, store_factory, logger=None) -> None:
+        """Point the registry at its file and at the window's log.
+
+        ``store_factory`` is called only when there is something to read or
+        write, never at startup: resolving it creates the app data folder, and
+        a build that has no use for any of this -- every build but the
+        sandboxed one -- should not leave a folder behind in the user's
+        Documents just for having launched.
+        """
+        self._store_factory = store_factory
         self._logger = logger
+
+    def _store_path(self) -> Optional[Path]:
+        if self._store_factory is None:
+            return None
+        try:
+            return Path(self._store_factory())
+        except Exception as exc:
+            self._log(f"GRANTS: store location unavailable ({exc!r})")
+            return None
 
     def _log(self, message: str) -> None:
         _sandbox_diag(message)
@@ -1723,11 +1742,14 @@ class _SandboxGrants:
 
     def load(self) -> None:
         """Read the store and bring every remembered folder back to life."""
-        if self._loaded or not self.active() or self._store is None:
+        if self._loaded or not self.active():
+            return
+        store = self._store_path()
+        if store is None:
             return
         self._loaded = True
         try:
-            raw = json.loads(self._store.read_text(encoding="utf-8"))
+            raw = json.loads(store.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return
         except Exception as exc:
@@ -1753,7 +1775,8 @@ class _SandboxGrants:
         self.activate_folders()
 
     def _save(self) -> None:
-        if self._store is None:
+        store = self._store_path()
+        if store is None:
             return
         # Keep only the most recently useful file bookmarks: one per file ever
         # opened would grow without limit, and an old one is worth little.
@@ -1774,7 +1797,7 @@ class _SandboxGrants:
             ],
         }
         try:
-            _atomic_write_text(self._store, json.dumps(payload, indent=2))
+            _atomic_write_text(store, json.dumps(payload, indent=2))
         except Exception as exc:
             self._log(f"GRANTS: store could not be written ({exc!r})")
 
@@ -4025,10 +4048,16 @@ class DocumentSaver(QObject):
         back.
         """
         new_target = str(target) if target else None
+        new_grant = str(grant) if grant else new_target
+        if new_target == self.target and new_grant == self.grant:
+            # Called on the way through every save, so the same document twice
+            # has to be free of side effects -- otherwise the write counter
+            # below resets on each save and stops meaning anything.
+            return
         if self.target is not None and new_target != self.target:
             self.clear_pending()
         self.target = new_target
-        self.grant = str(grant) if grant else new_target
+        self.grant = new_grant
         # Writes since this grant was minted.  configure() is called at exactly
         # the moments a fresh grant arrives -- an Open panel, a Save As, a
         # Finder hand-over -- so this counter answers the question that found
@@ -4379,7 +4408,8 @@ class Notepad(QMainWindow):
         # Neight's own record of what it is allowed to write.  Inert off the
         # sandboxed build, so this costs a method call on Windows.
         _sandbox_grants.attach(
-            Notepad._get_app_data_dir() / "grants.json", self._write_autosave_log)
+            lambda: Notepad._get_app_data_dir() / "grants.json",
+            self._write_autosave_log)
         _sandbox_grants.load()
         self.autosave_timer = QTimer(self)
         self.autosave_timer.timeout.connect(self._autosave)
@@ -4541,6 +4571,11 @@ class Notepad(QMainWindow):
         # what setup left behind.
         self.editor.document().setModified(False)
         self._update_title()
+
+        # After the window is on screen, not during setup: the offer explains
+        # itself and deserves a drawn window behind it rather than a grey
+        # rectangle.  It asks at most once, ever.
+        QTimer.singleShot(800, self._offer_writing_folders_setup)
 
     # --- UI setup ---
     def _create_actions(self):
@@ -4728,6 +4763,15 @@ class Notepad(QMainWindow):
         # Settings
         self.appearance_act = QAction("Appearance...", self)
         self.keyboards_act = QAction("Language Switch…", self)
+        # Only the sandboxed Store build has anything to grant, and only it can
+        # lose a permission mid-session; on Windows and the direct download the
+        # item would be a setting with nothing behind it.
+        self.writing_folders_act = QAction("Writing Folders…", self)
+        self.writing_folders_act.setToolTip(
+            "Folders Neight may always save in.\n"
+            "Granting a folder once keeps saving reliable for everything inside it."
+        )
+        self.writing_folders_act.setVisible(_macos_is_sandboxed())
         self.reopen_last_act = QAction("Continue where you left off", self, checkable=True)
         self.reopen_last_act.setChecked(True)  # default; overridden by _load_preferences
         self.reopen_last_act.setToolTip(
@@ -4937,6 +4981,7 @@ class Notepad(QMainWindow):
         save_preset_menu.addAction(self.save_as_engineer_preset_act)
         settings_menu.addSeparator()
         settings_menu.addAction(self.keyboards_act)
+        settings_menu.addAction(self.writing_folders_act)
         settings_menu.addSeparator()
         autosave_menu = settings_menu.addMenu("Auto-Save Interval")
         autosave_menu.addAction(self.autosave_disabled_act)
@@ -5059,6 +5104,7 @@ class Notepad(QMainWindow):
         self.appearance_act.triggered.connect(self._show_appearance_dialog)
         self.reopen_last_act.toggled.connect(self._on_reopen_last_toggled)
         self.keyboards_act.triggered.connect(self._show_keyboards_dialog)
+        self.writing_folders_act.triggered.connect(self._show_writing_folders)
 
         # Scroll bar
         self.auto_hide_scrollbar_act.toggled.connect(self._toggle_auto_hide_scrollbar)
@@ -7837,6 +7883,148 @@ th {{ background-color: {table_head_bg}; }}
             QUrl("https://github.com/venkatarangan/neight")
         )
 
+    def _grant_writing_folder(self) -> bool:
+        """Ask for one folder and remember it for good.
+
+        The bookmark is minted inside this call, while the panel's grant is
+        still live.  That is the only moment macOS will vend one -- the reason
+        the 2026.086 attempt at durable permissions failed is that it tried
+        afterwards, when Qt had already taken the grant.
+        """
+        self._pre_file_dialog()
+        folder = QFileDialog.getExistingDirectory(
+            self, "Choose a folder Neight may always save in",
+            str(self.default_directory),
+        )
+        self._post_file_dialog()
+        if not folder:
+            return False
+        ok, reason = _sandbox_grants.remember_folder(folder)
+        self._write_autosave_log(f"GRANTS: folder {folder!r} granted={ok} ({reason})")
+        if not ok:
+            QMessageBox.warning(self, "Folder Not Remembered", reason)
+            return False
+        self.status.showMessage(
+            f"Neight can now always save in {Path(folder).name}", 4000)
+        # A queued write may have been waiting for exactly this.
+        if self.saver.has_pending() and self.current_path \
+                and _is_within(self.current_path, folder):
+            self.saver.flush()
+        return True
+
+    def _show_writing_folders(self):
+        """Review and change the folders Neight may always save in."""
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Writing Folders")
+        dialog.setMinimumWidth(560)
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+        layout = QVBoxLayout(dialog)
+        blurb = QLabel(
+            "Neight can always save in these folders — including after OneDrive "
+            "or Dropbox has synced a file, which is when a per-file permission "
+            "is otherwise lost. One folder covers everything inside it, and "
+            "saves there are written atomically.",
+            dialog,
+        )
+        blurb.setWordWrap(True)
+        layout.addWidget(blurb)
+        listing = QListWidget(dialog)
+        layout.addWidget(listing)
+
+        def _refresh():
+            listing.clear()
+            folders = _sandbox_grants.folders()
+            if not folders:
+                listing.addItem("No folders granted yet.")
+                return
+            for folder in folders:
+                mark = "✓" if folder["verified"] else "⚠"
+                note = "" if folder["verified"] else f"   ({folder['note']})"
+                item = QListWidgetItem(f"{mark}  {folder['path']}{note}")
+                item.setData(Qt.UserRole, folder["path"])
+                listing.addItem(item)
+
+        _refresh()
+        row = QHBoxLayout()
+        add_btn = QPushButton("Add Folder…", dialog)
+        forget_btn = QPushButton("Forget Selected", dialog)
+        done_btn = QPushButton("Done", dialog)
+        done_btn.setDefault(True)
+        row.addWidget(add_btn)
+        row.addWidget(forget_btn)
+        row.addStretch(1)
+        row.addWidget(done_btn)
+        layout.addLayout(row)
+
+        def _add():
+            if self._grant_writing_folder():
+                _refresh()
+
+        def _forget():
+            item = listing.currentItem()
+            path = item.data(Qt.UserRole) if item is not None else None
+            if not path:
+                return
+            _sandbox_grants.forget_folder(path)
+            self._write_autosave_log(f"GRANTS: folder forgotten {path!r}")
+            _refresh()
+
+        add_btn.clicked.connect(_add)
+        forget_btn.clicked.connect(_forget)
+        done_btn.clicked.connect(dialog.accept)
+        dialog.exec()
+
+    def _offer_writing_folders_setup(self):
+        """Ask once, after updating, for the folders this person writes in.
+
+        A per-file permission in a cloud-synced folder will be lost sooner or
+        later -- that is the whole finding behind this release -- and Neight now
+        recovers from it on its own.  A folder permission is better than
+        recovering: the loss cannot happen in the first place, and saves there
+        become atomic again.  It costs one dialog, once, which is why it is
+        asked for plainly at a moment when nobody is mid-sentence, rather than
+        the first time a save is refused.
+
+        Asked once per version that introduces it, and never again if declined:
+        everything works without it, just with retries behind the scenes.
+        """
+        if not _macos_is_sandboxed():
+            return
+        if self._settings_cache.get("writing_folders_setup"):
+            return
+        if _sandbox_grants.folders():
+            self._settings_cache["writing_folders_setup"] = VERSION
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Keep Saving Reliable")
+        box.setText(
+            "Neight can save more reliably if you tell it which folders you "
+            "write in.\n\n"
+            "In the Mac App Store build, macOS grants permission one file at a "
+            "time, and a cloud folder like OneDrive or Dropbox can quietly "
+            "withdraw it when it syncs. Granting a folder once removes that "
+            "problem for everything inside it, and lets Neight write your "
+            "saves atomically.\n\n"
+            "You can do this later from Settings › Writing Folders."
+        )
+        choose = box.addButton("Choose a Folder…", QMessageBox.AcceptRole)
+        box.addButton("Not Now", QMessageBox.RejectRole)
+        box.setDefaultButton(choose)
+        box.exec()
+        # Recorded whichever way they answered: this is an offer, not a nag.
+        self._settings_cache["writing_folders_setup"] = VERSION
+        if box.clickedButton() is choose:
+            while self._grant_writing_folder():
+                more = QMessageBox.question(
+                    self, "Another Folder?",
+                    "Add another folder you write in?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+                )
+                if more != QMessageBox.Yes:
+                    break
+        self._save_preferences()
+
     def _show_debug_info(self):
         """Show a dialog with diagnostic information useful for bug reports."""
         lines = []
@@ -7980,6 +8168,31 @@ th {{ background-color: {table_head_bg}; }}
             lines.append(f"  Word Wrap           : {'On' if self.editor.wordWrapMode() != 0 else 'Off'}")
         except Exception:
             lines.append("  Word Wrap           : N/A")
+
+        # Saving, in enough detail to diagnose a report without another signed
+        # round trip.  Which permission is carrying the writes is the whole
+        # question in the Store build, and until this was written down the only
+        # way to answer it was to guess.
+        try:
+            lines.append("")
+            lines.append("SAVING")
+            if self.saver.has_pending():
+                lines.append(f"  Pending write       : yes — {self.saver.pending_error()}")
+                lines.append(f"  Text kept at        : {self.saver.pending_copy()}")
+            else:
+                lines.append("  Pending write       : none")
+            lines.append(f"  Writes since grant  : {self.saver._writes}")
+            if _macos_is_sandboxed():
+                folder = (_sandbox_grants.writable_folder_for(self.current_path)
+                          if self.current_path else None)
+                lines.append(f"  This file writes via: "
+                             f"{'granted folder ' + folder if folder else 'Qt grant (not atomic)'}")
+                lines.append(f"  Access pinned       : "
+                             f"{'yes' if _sandbox_grants.pinned(self._grant_path) else 'no'}")
+            for line in _sandbox_grants.describe():
+                lines.append(f"  {line}")
+        except Exception as exc:
+            lines.append(f"  Saving              : N/A ({exc!r})")
 
         text = "\n".join(lines)
 
@@ -11289,6 +11502,12 @@ th {{ background-color: {table_head_bg}; }}
     def closeEvent(self, event):
         if self._maybe_save_changes():
             self._release_document_lock()
+            # Release the scoped access this window was holding.  Qt would drop
+            # it when the process exits anyway, but a window closed inside a
+            # still-running app (New Window spawns processes, Finder reuses the
+            # main one) should not leave a handle open on a file it no longer
+            # shows.
+            _sandbox_grants.unpin_all()
             self._clear_recovery_file()
             if not getattr(self, '_settings_reset_pending', False):
                 self._save_preferences()

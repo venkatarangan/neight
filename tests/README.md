@@ -12,6 +12,7 @@ QT_QPA_PLATFORM=offscreen python3 tests/test_selection_counts.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_unsaved_prompt.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_sandbox_qt_io.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_document_lock.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_durable_saves.py
 ```
 
 Each script exits non-zero on failure and prints failures as GitHub Actions
