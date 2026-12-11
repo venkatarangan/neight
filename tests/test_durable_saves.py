@@ -31,7 +31,18 @@ CORPUS = "அழகு தமிழ்\n\nand English\n"
 
 
 def _win_error(winerror: int) -> OSError:
-    """An OSError shaped like the Windows ones that matter here."""
+    """An OSError shaped like the Windows ones that matter here.
+
+    Built two ways because neither works on both platforms.  On Windows the
+    four-argument form is how the interpreter itself builds one, and
+    ``winerror`` is a read-only descriptor there -- assigning to it raises
+    AttributeError, which would crash this file for the one developer most
+    likely to run it on Windows.  Off Windows the fourth argument is ignored
+    and the attribute is an ordinary one, so assignment is the way.
+    """
+    exc = OSError(errno.EACCES, "Access is denied", None, winerror)
+    if getattr(exc, "winerror", None) == winerror:
+        return exc
     exc = PermissionError(errno.EACCES, "Access is denied")
     exc.winerror = winerror
     return exc
