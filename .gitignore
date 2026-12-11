@@ -209,7 +209,10 @@ cython_debug/
 settings.json
 # Advisory lock guarding the settings read-modify-write between windows, and the
 # unique temp files atomic writes leave behind if a process is killed mid-write.
-*.lock
+# Named, not `*.lock`: that pattern also swallowed uv.lock, which must be
+# committed -- CI resolves from it with `uv sync --locked`.
+settings.json.lock
+doc-*.lock
 *.tmp~
 # Dated autosave diagnostic logs written next to settings.json
 neight_autosave_*.log

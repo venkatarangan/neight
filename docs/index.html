@@ -1069,7 +1069,7 @@
       </div>
       <div class="shot">
         <img src="https://raw.githubusercontent.com/venkatarangan/neight/main/screenshots/neight-2.png" alt="Neight editor showing Markdown content" />
-        <div class="shot-cap"><span>Auto-save runs in the background &mdash; pick 2, 5, 15 or 30 minutes.</span><span class="platform">Windows</span></div>
+        <div class="shot-cap"><span>Auto-save runs in the background &mdash; pick 2, 5, 15 or 30 minutes. A save that fails is retried, not announced.</span><span class="platform">Windows</span></div>
       </div>
     </div>
 
@@ -1119,6 +1119,7 @@
         <div class="feat-num">04</div>
         <h3>Auto-save &amp; recovery</h3>
         <p>Auto-saves every 2, 5, 15 or 30 minutes. If you start typing before naming a file, a recovery copy is kept quietly in <code>~/Documents/Neight/</code> &mdash; or, in the Mac App Store version, inside the app&rsquo;s sandbox container. <b>File &rarr; View Recovery Folder</b> always opens the right one.</p>
+        <p>And if a save cannot go through &mdash; a cloud folder mid-sync, a file another program has open &mdash; Neight does not interrupt you with a dialog. It keeps a copy, quietly retries, and the title bar carries <i>(not saved yet)</i> until the text lands. Nothing is lost and nothing stops you mid-sentence; if it still has not gone through when you close the file, <i>then</i> you are asked.</p>
       </div>
       <div class="feat">
         <div class="feat-num">05</div>
@@ -1184,7 +1185,7 @@
         <tr><th>Markdown</th><td>Live split-view Preview and Refresh Preview, headings, bold/italic, lists (ordered, unordered, checkbox), quotes, code blocks, strikethrough, highlight, tables, links, images.</td></tr>
         <tr><th>Format</th><td>Font picker, Word Wrap.</td></tr>
         <tr><th>View</th><td>Line Spacing, Margins, Gutter Line Numbers, Word Index Overlay, Auto-Hide Scrollbar, Partial Word Highlighting, Status Bar items.</td></tr>
-        <tr><th>Settings</th><td>Continue where you left off, Appearance, Save current settings as Writer / Techie Mode Preset, Language Switch, Auto-Save Interval.</td></tr>
+        <tr><th>Settings</th><td>Continue where you left off, Appearance, Save current settings as Writer / Techie Mode Preset, Language Switch, Auto-Save Interval, Writing Folders (Mac App Store version).</td></tr>
         <tr><th>Help</th><td>Writer (<span class="tamil">சொல்வெளி</span>) Mode, Techie (<span class="tamil">நுட்பர்</span>) Mode, Neight on GitHub, About, Debug Info.</td></tr>
       </tbody>
     </table>

@@ -400,7 +400,7 @@
       <div class="ctx-card">
         <div class="ctx-kicker">// background</div>
         <div class="ctx-title">Background Services</div>
-        <p class="ctx-body">Auto-save writes run on a background thread so the UI never blocks. A recovery manager keeps a copy of unsaved drafts silently. Reading time uses Tamil/English word speed tables. Neight never checks for updates or contacts a server.</p>
+        <p class="ctx-body">Auto-save writes run on a background thread so the UI never blocks. One coordinator owns every write to the document, so a refused save is queued and retried on a widening schedule rather than raised as a dialog. A recovery manager keeps a copy of unsaved drafts silently. Reading time uses Tamil/English word speed tables. Neight never checks for updates or contacts a server.</p>
         <a class="ctx-link" href="https://github.com/venkatarangan/neight/blob/main/DEVELOPER.md#performance-design" target="_blank" rel="noopener">Performance design notes →</a>
       </div>
     </div>

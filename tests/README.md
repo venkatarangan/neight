@@ -17,7 +17,8 @@ QT_QPA_PLATFORM=offscreen python3 tests/test_durable_saves.py
 
 Each script exits non-zero on failure and prints failures as GitHub Actions
 annotations, so `.github/workflows/checks.yml` runs them directly. They are
-plain scripts rather than pytest so CI needs nothing beyond `requirements.txt`.
+plain scripts rather than pytest so CI needs nothing beyond the locked
+runtime dependencies.
 
 - **`test_startup_settings.py`** — loading preferences at startup must never
   persist a font the user did not choose. It inspects every settings write and

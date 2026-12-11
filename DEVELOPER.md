@@ -17,40 +17,33 @@ Neight includes a built-in debug info panel (**Help → Debug Info…**). It sho
 
 ## Running and Building from Source
 
-Clone, create a virtual environment, install the pinned runtime dependencies,
-and run.
-
-### Windows (PowerShell)
-
-```powershell
-git clone https://github.com/venkatarangan/neight.git
-cd neight
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python neight.py
-```
-
-### macOS / Linux
+Neight uses [uv](https://docs.astral.sh/uv/) for its dependencies and for
+Python itself, so neither has to be installed first and the commands are the
+same on all three platforms:
 
 ```bash
 git clone https://github.com/venkatarangan/neight.git
 cd neight
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python neight.py
+uv sync                    # fetches the right Python and the locked deps
+uv run python neight.py
 ```
 
-To contribute changes rather than just run the app, add the development
-dependencies to that same environment and activate the git hooks:
+Install uv first if you do not have it — `winget install astral-sh.uv` on
+Windows, `brew install uv` or the [installer](https://docs.astral.sh/uv/getting-started/installation/)
+elsewhere. `uv sync` creates `.venv/` in the repository; activating it is
+optional, since `uv run` uses it either way.
+
+To contribute changes rather than just run the app, add the development group
+and activate the git hooks:
 
 ```bash
-python -m pip install -r requirements-dev.txt
-pre-commit install
+uv sync --group dev
+uv run pre-commit install
 ```
+
+> Without uv: `pip install .` reads the same `pyproject.toml`, but resolves
+> fresh rather than from `uv.lock`, so you may link a different Qt build than
+> the one Neight is tested against. Fine for running it, not for a release.
 
 > **Important:** `pre-commit install` activates the git hooks defined in `.pre-commit-config.yaml`, including the Tamil spelling guard. Run it once after every fresh clone. Without it the hook is silently inactive. See [Tamil Text Safeguards](#tamil-text-safeguards) for details.
 
@@ -60,30 +53,37 @@ Windows and [macOS](#macos) for the Mac.
 
 ## Requirements
 
-- Python 3.10+ for development. **macOS release builds require a python.org
-  interpreter** — currently 3.14.7 — not Homebrew's; see [macOS](#macos)
-- PySide6 / shiboken6 6.11.1 (Qt 6) — pinned
-- Markdown 3.10.2 — pinned
-- Pygments 2.20.0 — pinned
+- Python 3.11+ (`requires-python = ">=3.11,<3.16"`; the upper bound is
+  PySide6's). uv installs a matching interpreter itself — **but a macOS release
+  build has one extra requirement on it, below.**
+- PySide6 / shiboken6 6.12.x (Qt 6)
+- Markdown 3.11.x, Pygments 2.21.x
 
-Runtime dependencies are in [requirements.txt](requirements.txt), pinned so a
-release can be reproduced. A Qt minor release can change text layout, cursor
-geometry and Tamil shaping without a line of Neight changing, so bump the pin
-deliberately and re-run the cross-platform checks.
+Dependencies are declared in [pyproject.toml](pyproject.toml) and pinned
+exactly in [uv.lock](uv.lock), which is committed. The constraints in
+`pyproject.toml` say which upgrades may be taken automatically — patch releases
+of the Qt minor Neight is tested against, and no further — while the lock
+records what was actually tested, across the whole transitive tree rather than
+the four names someone remembered to pin by hand.
 
-Everything else is split across three files, kept apart so that no environment
-carries more than it needs:
+**`uv lock --upgrade` is a deliberate act, not maintenance.** A Qt minor
+release can change text layout, cursor geometry and Tamil shaping without a
+line of Neight changing, so it is followed by the cross-platform checks, not
+merged on the strength of CI alone.
 
-| File | Holds | Install when |
+The groups are kept apart so that no environment carries more than it needs:
+
+| Command | Holds | Use when |
 |---|---|---|
-| [requirements-build.txt](requirements-build.txt) | pinned `pyinstaller` + hooks | building a distributable |
-| [requirements-dev.txt](requirements-dev.txt) | the above plus `pre-commit` | ordinary development |
-| [requirements-design.txt](requirements-design.txt) | `pillow` | regenerating icons from `design/` |
+| `uv sync` | the runtime dependencies | running Neight from source |
+| `uv sync --group dev` | the above plus `pre-commit` and `ruff` | ordinary development |
+| `uv sync --group build` | the runtime plus `pyinstaller` | building a distributable |
+| `uv sync --group design` | the runtime plus `pillow` | regenerating icons from `design/` |
 
 The split is not tidiness. PyInstaller's hooks bundle whatever they can import,
 so a package installed for an unrelated reason ends up inside a shipped binary —
-which is exactly what happened, and why `pillow` is no longer in
-`requirements-dev.txt`.
+which is exactly what happened, and why `pillow` is in a group of its own and
+`dev` is never the environment a release is built from.
 
 > Neight uses **PySide6 exclusively**. All PyQt5 references have been removed. There is no Qt5 fallback.
 
@@ -118,15 +118,28 @@ There is therefore no release script to run. `release_macos.sh`,
 `release_windows.ps1` and `release_install_notes.md` were removed for the same
 reason; recover them from git history if a GitHub release is ever wanted again.
 
-### Publishing happens automatically, as the last step of a build
+### Publishing is opt-in
 
-Both build scripts force-push the artifact they just produced to the
-[`dist-latest`](#the-dist-latest-branch) branch. That branch is what the website
-and `README.md` link to, so:
+Both build scripts can force-push the artifact they just produced to the
+[`dist-latest`](#the-dist-latest-branch) branch, which is what the website and
+`README.md` link to — but only when asked:
 
-> **Any local build immediately becomes the public download.** There is no
-> staging step and no approval between `./buildme_mac_app.sh` finishing and a
-> stranger downloading it. Build deliberately.
+```bash
+./buildme_mac_app.sh --publish       # macOS
+buildme.bat --publish                 # Windows
+```
+
+Without the flag the build is a local artifact in `dist/` and the public
+download is untouched. The script says which of the two happened, in those
+words, as its last line.
+
+> **This was the other way round until 2026.089**, and unconditionally so: the
+> publish was simply the last step of every build. That meant a build to check
+> that a change compiled, a build for the signer, and a build meant for release
+> were indistinguishable to everyone downloading from the website — the
+> unverified one went live the moment PyInstaller finished. A release is a
+> deliberate act and now has to be spelled that way; everything else stays
+> local.
 
 The artifacts, and the URLs they are served from:
 
@@ -145,6 +158,10 @@ The build scripts bump `VERSION` in `neight.py` and leave the tree dirty by
 design. Commit and push that bump, so the version a user sees in **Help > About**
 corresponds to source that is actually on `main`. `build_msix.ps1` enforces
 this — it refuses to package while the tree has uncommitted changes.
+
+Both scripts take `--no-bump` to rebuild at the committed version instead,
+which is what the second platform uses: a Windows build of the same commit must
+carry the same version number, not one of its own.
 
 ### Going to the stores
 
@@ -168,32 +185,29 @@ buildme.bat
 ```
 
 increments `VERSION` and runs PyInstaller against the checked-in
-`packaging\Neight.windows.spec`. For a release build, use an environment
-holding only `requirements.txt` plus the pinned PyInstaller version —
-**nothing else**. This is not theoretical: an ordinary development `.venv`
-(`requirements.txt` plus `requirements-dev.txt`) produced a **68.2 MB**
-`Neight.exe` where the same source built clean gives **50.4 MB** — `pillow`
-and `python-pptx`, discovered and bundled by PyInstaller's hooks even though
-Neight never imports either, were the culprits. That 68.2 MB build was the
-public Windows download for three weeks. Since 2026.083 neither package is in
-`requirements-dev.txt` (`pillow` moved to
-[requirements-design.txt](requirements-design.txt), installed only when
-regenerating icons), so a development environment can no longer produce that
-build — keep it that way; the next optional package added anywhere will
-behave the same way.
+`packaging\Neight.windows.spec`. **uv has to be installed on the Windows
+machine too** — `winget install astral-sh.uv` — because the script resolves its
+interpreter the same way the macOS one does.
+
+For a release build, use an environment holding the runtime dependencies plus
+PyInstaller and **nothing else**. This is not theoretical: an ordinary
+development environment once produced a **68.2 MB** `Neight.exe` where the same
+source built clean gives **50.4 MB** — `pillow` and `python-pptx`, discovered
+and bundled by PyInstaller's hooks even though Neight never imports either,
+were the culprits. That 68.2 MB build was the public Windows download for three
+weeks. The `build` group exists to make that impossible:
 
 ```powershell
 Remove-Item -Recurse -Force .venv   # if the existing one has drifted
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt -r requirements-build.txt
+uv sync --group build
 buildme.bat
 ```
 
-Reinstall `requirements-dev.txt` **after** the build, to get the pre-commit
-hooks back — the development environment is fine to have, just not while
-PyInstaller is looking.
+Run `uv sync --group dev` **after** the build to get the pre-commit hooks back
+— the development environment is fine to have, just not while PyInstaller is
+looking. Note that `--group build` *replaces* what is in `.venv` rather than
+adding to it, which is the point: `pillow` cannot be bundled by accident if it
+is not installed.
 
 `buildme.bat --no-bump` builds the version already committed in `neight.py`
 instead of bumping it. Use it when Windows is catching up to a version macOS
@@ -325,34 +339,40 @@ which is the only part of `neight.py` where ordinary Python file I/O is wrong.
 Apple Silicon only: the spec sets `target_arch='arm64'` and
 `buildme_mac_app.sh` refuses to run on an Intel host.
 
-**Build with a python.org interpreter, not Homebrew's.** The interpreter sets
-the bundle's macOS floor, and it is the single most consequential choice here.
-The real floor is the highest `minos` among the bundled binaries: PySide6 6.11's
-own bindings are built for 15.0, so nothing lower is reachable without changing
-Qt, but Homebrew's Python is compiled for the macOS running it and drags the
-floor up to that. Check any interpreter before trusting it:
+**Never build with Homebrew's interpreter.** The interpreter sets the bundle's
+macOS floor, and it is the single most consequential choice here. The real floor
+is the highest `minos` among the bundled binaries: PySide6 6.12's own bindings
+are built for 15.0, so nothing lower is reachable without changing Qt — but
+Homebrew's Python is compiled for the macOS running it and drags the floor up to
+that, which is how 2026.081 and 2026.082 shipped bundles almost nobody could
+run.
+
+uv's managed interpreters are fine: they are python-build-standalone builds and
+report `minos 11.0`, comfortably under PySide6's own 15.0, so they do not raise
+the floor. python.org's framework builds (`minos 10.15`) are equally fine.
+**Check whichever one you are about to build with**, because this is cheap and
+the failure is not:
 
 ```bash
-otool -l /Library/Frameworks/Python.framework/Versions/3.14/bin/python3 \
+otool -l "$(uv python find 3.14)" \
   | awk '/LC_BUILD_VERSION/{f=1} f&&/minos/{print;exit}'
 ```
 
-A python.org build reports `minos 10.15`. If it reports the current macOS
-version, that is Homebrew's and the build will ship a bundle almost nobody can
-run — as 2026.081 and 2026.082 did.
+Anything reporting the current macOS version is Homebrew's. Confirm the floor
+of the finished bundle too — the script does this itself and refuses to publish
+a bundle whose floor exceeds the declared `LSMinimumSystemVersion`.
 
-Build in an environment holding only the runtime dependencies and PyInstaller;
-`requirements-dev.txt` has no place in it, because PyInstaller's hooks bundle
-any optional package they can import:
+Build from the `build` group and nothing wider, because PyInstaller's hooks
+bundle any optional package they can import:
 
 ```bash
-# Name the interpreter explicitly -- `python3 -m venv` takes whatever is first
-# on PATH, which on a developer Mac is usually Homebrew's.
-/Library/Frameworks/Python.framework/Versions/3.14/bin/python3 -m venv .venv-build
-.venv-build/bin/python -m pip install --upgrade pip
-.venv-build/bin/python -m pip install -r requirements.txt -r requirements-build.txt
-PYTHON_BIN="$PWD/.venv-build/bin/python" ./buildme_mac_app.sh
+uv sync --group build
+./buildme_mac_app.sh                 # local artifact in dist/, nothing published
+./buildme_mac_app.sh --publish       # ...and replace the public download
 ```
+
+`PYTHON_BIN` still overrides the interpreter if you need a specific one; left
+unset, the script uses `.venv/bin/python` that `uv sync` just created.
 
 The script validates the entitlements file, bumps `VERSION`, runs PyInstaller
 against `packaging/Neight.macos.spec`, measures the finished bundle and raises
@@ -674,11 +694,11 @@ Update either prefix if the service URLs change.
 ```
 neight.py              — the entire application
 neight.ico / .icns     — app icons
-requirements.txt       — pinned runtime dependencies
-requirements-build.txt — minimal pinned distributable build tooling
-requirements-dev.txt   — build tooling plus pre-commit, for development
-requirements-design.txt — pillow, for the design/ scripts only (kept out of
-                         the development environment on purpose)
+pyproject.toml         — dependencies, declared as bounds, in four groups
+                         (runtime, dev, build, design) so no environment
+                         carries more than it needs
+uv.lock                — the exact resolved versions, committed; this is what
+                         a build actually links against
 buildme.bat            — Windows build script
 buildme_mac_app.sh     — macOS build script
 build_msix.ps1         — packages dist\Neight.exe as a Microsoft Store MSIX
@@ -723,7 +743,8 @@ the July 2026 history rewrite means an old clone cannot fast-forward.
 
 ### Regression suite
 
-Plain scripts rather than pytest, so CI needs nothing beyond `requirements.txt`.
+Plain scripts rather than pytest, so CI needs nothing beyond the locked runtime
+dependencies.
 Run them before pushing:
 
 ```bash

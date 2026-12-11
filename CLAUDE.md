@@ -36,10 +36,11 @@ window re-seeds them from its own in-memory originals on its next save.
 
 ## Tests are plain scripts, not pytest
 
-Deliberately, so CI needs nothing beyond `requirements.txt`. Run them directly:
+Deliberately, so CI needs nothing beyond the locked runtime dependencies.
+Run them directly:
 
 ```bash
-QT_QPA_PLATFORM=offscreen python3 tests/test_selection_counts.py
+QT_QPA_PLATFORM=offscreen uv run python tests/test_selection_counts.py
 ```
 
 Each exits non-zero on failure and prints failures as GitHub Actions
@@ -81,16 +82,25 @@ speedup.
   channels above are the whole distribution story, and `release_macos.sh` /
   `release_windows.ps1` were removed with the releases.
 - `buildme_mac_app.sh` and `buildme.bat` increment `VERSION` as their first step
-  and publish to `dist-latest` as their last. Expect a dirty tree after a build.
-  `buildme.bat --no-bump` skips the increment, for a Windows build catching up
-  to a version macOS already set — the tree then stays clean.
-- **Build releases from an environment holding only `requirements.txt` and
-  `requirements-build.txt`.** PyInstaller's hooks bundle any optional package
-  they can import, even ones Neight never imports — `pillow` and `python-pptx`
-  once cost 18 MB of dead weight in the `.exe`. Both are out of
-  `requirements-dev.txt` now (`pillow` lives in `requirements-design.txt`), so
-  the rule is a second line of defence rather than the only one. It still
-  applies: the next optional package added will behave the same way.
+  Expect a dirty tree after a build. `--no-bump` skips the increment, for a
+  Windows build catching up to a version macOS already set — the tree then
+  stays clean.
+- **Publishing is opt-in.** Neither build script touches `dist-latest` unless
+  `--publish` is passed. It used to be unconditional, so every local build
+  instantly became the public download; the default is now a local artifact.
+- **Build releases from the `build` dependency group and nothing wider.**
+  `uv sync --group build` is runtime plus PyInstaller, deliberately. PyInstaller's
+  hooks bundle any optional package they can import, even ones Neight never
+  imports — `pillow` and `python-pptx` once cost 18 MB of dead weight in the
+  `.exe`. `pillow` lives in the `design` group for exactly that reason, so the
+  rule is a second line of defence rather than the only one. It still applies:
+  the next optional package added will behave the same way.
+- **Dependencies live in `pyproject.toml`, exact versions in `uv.lock`.** The
+  constraints there say which upgrades are safe to take automatically; the lock
+  says what was actually tested. `uv lock --upgrade` is a deliberate act
+  followed by the cross-platform checks, not routine maintenance — a Qt minor
+  can change text layout, cursor geometry and Tamil shaping with no source
+  change at all.
 - **macOS release builds need a python.org interpreter, not Homebrew's.** The
   interpreter sets the bundle's macOS floor; Homebrew's is compiled for whatever
   macOS is running it, which shipped a build only macOS 26 could run (2026.082).

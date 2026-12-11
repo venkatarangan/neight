@@ -1,8 +1,8 @@
 """Minimal check harness.
 
 Deliberately not pytest: the project ships no test dependency, and these run in
-CI with nothing installed beyond requirements.txt.  Import this, call check(),
-then exit with report() as the process exit code.
+CI with nothing installed beyond the locked runtime dependencies.  Import this,
+call check(), then exit with report() as the process exit code.
 """
 import sys
 

@@ -1,5 +1,16 @@
 @echo off
 REM Enhanced build script that auto-increments version number before building
+REM
+REM Usage:
+REM   buildme.bat                   bump version, build, keep it local
+REM   buildme.bat --publish         ...and make it the public download
+REM   buildme.bat --no-bump         rebuild at the committed VERSION
+REM   buildme.bat --no-bump --publish
+REM
+REM Publishing is opt-in.  It used to be the unconditional last step, so every
+REM local build instantly replaced the unsigned download the website and README
+REM link to, with nothing between finishing and a stranger downloading it.
+REM buildme_mac_app.sh takes the same flag for the same reason.
 echo ========================================
 echo Neight Enhanced Build Script
 echo ========================================
@@ -18,8 +29,17 @@ REM --no-bump rebuilds at the committed VERSION instead. It also leaves neight.p
 REM unmodified, so the working tree stays clean and build_msix.ps1 -- which
 REM refuses to run on a dirty tree -- can follow directly without a commit in
 REM between.
+REM Both flags, in either order.
 set "SKIP_BUMP="
-if /i "%~1"=="--no-bump" set "SKIP_BUMP=1"
+set "DO_PUBLISH="
+:parse_args
+if "%~1"=="" goto :args_done
+if /i "%~1"=="--no-bump" set "SKIP_BUMP=1" & shift & goto :parse_args
+if /i "%~1"=="--publish" set "DO_PUBLISH=1" & shift & goto :parse_args
+echo Error: unknown option: %~1
+echo Usage: buildme.bat [--publish] [--no-bump]
+exit /b 1
+:args_done
 if defined SKIP_BUMP goto :skip_bump
 
 python increment_version.py
@@ -75,6 +95,11 @@ REM Runs in a throwaway temporary clone so the real working tree (checked out
 REM on main) is never touched. Best-effort: a failure here (no network, no
 REM remote, nothing configured) is reported but does not fail the build -- the
 REM .exe is already built at this point regardless.
+if not defined DO_PUBLISH (
+    echo Not publishing ^(pass --publish to replace the public download^).
+    set "PUBLISH_RESULT=1"
+    goto :after_publish
+)
 echo Publishing build to the 'dist-latest' branch...
 
 set "DIST_LATEST_BRANCH=dist-latest"

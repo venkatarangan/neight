@@ -15,13 +15,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      # uv resolves from uv.lock and installs the interpreter itself, so there
+      # is no setup-python step and no version named in two places: the Python
+      # CI runs is the one pyproject.toml allows and the lock file resolved.
+      - uses: astral-sh/setup-uv@v5
         with:
-          # Matches the interpreter release builds use, so CI exercises the
-          # Python that actually ships.  See DEVELOPER.md -- release builds
-          # additionally require the python.org build of it, for its low
-          # macOS deployment floor, which setup-python does not guarantee.
-          python-version: '3.14'
+          enable-cache: true
 
       # PySide6's wheel bundles Qt but not the system libraries Qt links
       # against, and the ubuntu-latest image does not carry libEGL.  Without
@@ -33,18 +32,21 @@ jobs:
       - name: Install the system libraries Qt links against
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1
 
+      # --locked, not --frozen: the lock must already match pyproject.toml, so
+      # a dependency edited without re-locking fails here rather than silently
+      # resolving to something no one has tested.
       - name: Install runtime dependencies
-        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+        run: uv sync --locked
 
       - name: Syntax check
-        run: python -c "import ast, io; ast.parse(io.open('neight.py', encoding='utf-8').read()); print('syntax OK')"
+        run: uv run python -c "import ast, io; ast.parse(io.open('neight.py', encoding='utf-8').read()); print('syntax OK')"
 
       - name: Import and construct the main window offscreen
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONIOENCODING: utf-8
         run: |
-          python -c "
+          uv run python -c "
           import sys
           import neight
           app = neight.NeightApplication(sys.argv)
@@ -61,34 +63,33 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONIOENCODING: utf-8
         run: |
-          python tests/test_startup_settings.py
-          python tests/test_text_integrity.py
-          python tests/test_cursor_layout.py
-          python tests/test_input_gestures.py
-          python tests/test_selection_counts.py
-          python tests/test_unsaved_prompt.py
-          python tests/test_sandbox_qt_io.py
-          python tests/test_document_lock.py
-          python tests/test_durable_saves.py
+          uv run python tests/test_startup_settings.py
+          uv run python tests/test_text_integrity.py
+          uv run python tests/test_cursor_layout.py
+          uv run python tests/test_input_gestures.py
+          uv run python tests/test_selection_counts.py
+          uv run python tests/test_unsaved_prompt.py
+          uv run python tests/test_sandbox_qt_io.py
+          uv run python tests/test_document_lock.py
+          uv run python tests/test_durable_saves.py
 
   lint:
     name: Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
-          # Matches the interpreter release builds use, so CI exercises the
-          # Python that actually ships.  See DEVELOPER.md -- release builds
-          # additionally require the python.org build of it, for its low
-          # macOS deployment floor, which setup-python does not guarantee.
-          python-version: '3.14'
+          enable-cache: true
+      # Ruff is pinned in the dev group, so the rules CI applies are the rules
+      # a contributor's pre-commit run applied -- a new release cannot appear
+      # between the two and fail a commit that passed locally.
       - name: Install Ruff
-        run: pip install ruff
+        run: uv sync --locked --group dev
       # Report only.  CI must never rewrite source: an automatic fix could
       # silently alter a Tamil string literal.
       - name: Ruff (report only, no fixes)
-        run: ruff check --no-fix --output-format=github . || true
+        run: uv run ruff check --no-fix --output-format=github . || true
 
   encoding-guards:
     name: Encoding and Tamil guards

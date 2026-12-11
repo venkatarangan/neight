@@ -3,9 +3,36 @@
 #
 # Usage:
 #   chmod +x buildme_mac_app.sh
-#   ./buildme_mac_app.sh            # increments version, builds app
+#   ./buildme_mac_app.sh                 # bump version, build, keep it local
+#   ./buildme_mac_app.sh --publish       # ...and make it the public download
+#   ./buildme_mac_app.sh --no-bump       # rebuild at the committed VERSION
+#
+# **Publishing is opt-in.**  It used to be the unconditional last step, so
+# every local build -- a test build, a build for the signer, a build to check
+# that a change compiles -- instantly replaced the unsigned download that the
+# website and README link to, with no staging step between finishing and a
+# stranger downloading it.  That is a fine default for the one build a month
+# that is meant to go out and a bad one for every other build, so it now has
+# to be asked for.  buildme.bat takes the same flag for the same reason.
 
 set -euo pipefail
+
+PUBLISH=0
+SKIP_BUMP=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --publish)  PUBLISH=1 ;;
+        --no-bump)  SKIP_BUMP=1 ;;
+        -h|--help)
+            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
+        *)
+            echo "Error: unknown option: $1"
+            echo "Usage: ./buildme_mac_app.sh [--publish] [--no-bump]"
+            exit 1 ;;
+    esac
+    shift
+done
 
 echo "========================================"
 echo "Neight macOS .app Build Script"
@@ -22,22 +49,36 @@ fi
 echo "Build target: Apple Silicon (arm64)"
 echo ""
 
-PYTHON_BIN="${PYTHON_BIN:-python}"
-if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
+# uv manages the environment (see pyproject.toml).  `uv sync --group build`
+# creates .venv holding the runtime dependencies and PyInstaller and nothing
+# else, which matters more here than convenience: PyInstaller's hooks bundle
+# whatever they can import, so anything extra in this environment ends up
+# inside the shipped app.
+PYTHON_BIN="${PYTHON_BIN:-}"
+if [ -z "${PYTHON_BIN}" ]; then
+    if [ -x ".venv/bin/python" ]; then
+        PYTHON_BIN="$PWD/.venv/bin/python"
+    else
+        echo "Error: no build environment found at .venv/"
+        echo "       Run: uv sync --group build"
+        echo "       (install uv from https://docs.astral.sh/uv/ -- see DEVELOPER.md)"
+        exit 1
+    fi
+fi
+if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1 && [ ! -x "${PYTHON_BIN}" ]; then
     echo "Error: Python command not found: ${PYTHON_BIN}"
-    echo "Create and activate the build environment documented in DEVELOPER.md."
     exit 1
 fi
 
 if ! "${PYTHON_BIN}" -c 'import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 1)'; then
-    echo "Error: Build inside an activated virtual environment."
-    echo "See the macOS build steps in DEVELOPER.md."
+    echo "Error: ${PYTHON_BIN} is not a virtual environment."
+    echo "       Run: uv sync --group build"
     exit 1
 fi
 
 if ! "${PYTHON_BIN}" -c 'import PyInstaller' >/dev/null 2>&1; then
-    echo "Error: PyInstaller is not installed in the active virtual environment."
-    echo "Run: python -m pip install -r requirements.txt -r requirements-build.txt"
+    echo "Error: PyInstaller is not installed in ${PYTHON_BIN}."
+    echo "       Run: uv sync --group build"
     exit 1
 fi
 
@@ -74,8 +115,14 @@ fi
 echo "  OK (not applied to this build -- see DEVELOPER.md)"
 echo ""
 
-# Run the Python script to increment version
-"${PYTHON_BIN}" increment_version.py
+# Bump the build number, unless this is a rebuild of a committed version.
+# --no-bump is what the second platform uses: a Windows build of the same
+# commit must carry the same version number, not one of its own.
+if [ "${SKIP_BUMP}" -eq 1 ]; then
+    echo "Skipping the version bump (--no-bump)."
+else
+    "${PYTHON_BIN}" increment_version.py
+fi
 
 echo ""
 echo "Cleaning old build artifacts..."
@@ -235,8 +282,10 @@ publish_to_dist_latest() {
     return ${rc}
 }
 
-echo "Publishing unsigned build to the '${DIST_LATEST_BRANCH}' branch..."
-if publish_to_dist_latest "dist/${ZIP_NAME}"; then
+if [ "${PUBLISH}" -eq 0 ]; then
+    PUBLISHED=0
+    echo "Not publishing (pass --publish to replace the public download)."
+elif publish_to_dist_latest "dist/${ZIP_NAME}"; then
     PUBLISHED=1
     echo "Published ${ZIP_NAME} to '${DIST_LATEST_BRANCH}'."
     echo "Raw URL: https://raw.githubusercontent.com/venkatarangan/neight/${DIST_LATEST_BRANCH}/dist/${ZIP_NAME}"
@@ -271,6 +320,11 @@ else
     echo "unchanged -- dist-latest still holds whatever"
     echo "it held before this run.  dist/ here is a"
     echo "local artifact only."
+    echo ""
+    echo "To publish it:  ./buildme_mac_app.sh --publish"
+    echo "To hand it to the signer, zip dist/${ZIP_NAME}"
+    echo "with packaging/HANDOVER-MAC-APP-STORE.md and"
+    echo "packaging/Neight.entitlements -- see DEVELOPER.md."
 fi
 echo ""
 echo "For the Mac App Store, hand the signer:"

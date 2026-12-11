@@ -80,11 +80,39 @@ Anything untagged is cross-platform.
   works without it, just with retries behind the scenes. The entitlements this
   needs have shipped since 2026.082.
 
+- **Publishing a build is now something you ask for.** Until this release the
+  last step of every build force-pushed the artifact it had just produced to
+  the branch the website downloads from — so a build to check that a change
+  compiled, a build for the signer, and a build meant for release were
+  indistinguishable to everyone downloading Neight, and the unverified one went
+  live the moment PyInstaller finished. Both scripts now need `--publish` to do
+  that; without it the build stays in `dist/` and the public download is
+  untouched. Each script says which of the two happened as its last line.
+
 - **Help › Debug Info now explains the saves.** **[Both]** Whether a write is
   queued and where the text is kept, how many writes the current permission has
   served, which permission is carrying the file you have open, and the state of
   every granted folder. The auto-save log records the route each write took, so
   a report from a signed build can be read rather than guessed at.
+
+### Toolchain
+
+Nothing here changes how Neight behaves; it changes what a build is made of,
+and all of it is verified by the same 1,112 regression checks — including the
+798 caret-geometry assertions that a Qt minor release is most likely to break.
+
+- **Qt 6.12.1**, up from 6.11.1, with Markdown 3.11.4 and Pygments 2.21.
+- **Python 3.11 is now the floor**, up from 3.9, which the dependencies
+  required and the code had already quietly started to assume.
+- **[uv](https://docs.astral.sh/uv/) replaces pip**, and the four
+  `requirements*.txt` files are replaced by `pyproject.toml` plus a committed
+  `uv.lock`. The hand-written pins they held covered four package names; the
+  lock covers all 29, so what CI tests and what a release links against are
+  now the same thing by construction rather than by diligence. The constraints
+  in `pyproject.toml` allow patch releases of the tested Qt minor and nothing
+  beyond it — a Qt minor upgrade stays a deliberate act, because it can change
+  text layout, cursor geometry and Tamil shaping with no change to Neight at
+  all. Building now needs uv on the machine, on both platforms.
 
 ## 2026.088 — 2026-09-06
 

@@ -1,0 +1,72 @@
+# Neight — project metadata and dependencies
+#
+# This replaces the four requirements*.txt files, and uv replaces pip.  The
+# split those files existed for is kept exactly, as dependency groups: no
+# environment may carry more than it needs, because **PyInstaller's hooks
+# bundle whatever they can import**, so a package installed for an unrelated
+# reason ends up inside a shipped binary.  That is not tidiness; it is what
+# happened, and why pillow is in its own group and not in `dev`.
+#
+#   uv sync                      runtime only — running Neight from source
+#   uv sync --group dev          ordinary development (adds pre-commit)
+#   uv sync --group build        building a distributable (adds PyInstaller)
+#   uv sync --group design       regenerating icons and the social preview
+#
+# **Bounds here, exact versions in uv.lock.**  The old files pinned each
+# version by hand because `PySide6>=6.0.0` once meant every machine linked a
+# different Qt, and a Qt minor release can change text layout, cursor geometry
+# and Tamil shaping without a line of Neight changing.  The lock file now
+# guarantees that far better than a hand-maintained pin did -- it covers the
+# whole transitive tree, not just the four names someone remembered to write
+# down -- so the constraints below only have to express *which upgrades are
+# safe to take automatically*.  Hence `<6.13` on PySide6: patch releases of the
+# Qt minor Neight is tested against, and nothing further without a deliberate
+# `uv lock --upgrade` and a re-run of the cross-platform checks.
+
+[project]
+name = "neight"
+version = "2026.088"
+description = "A text editor for writers who work in Tamil and English"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Venkatarangan Thirumalai" }]
+# PySide6 caps itself at <3.16; Markdown 3.11 and pillow 13 need >=3.11.
+requires-python = ">=3.11,<3.16"
+dependencies = [
+    # Qt itself.  shiboken6 is PySide6's own dependency and would be locked
+    # transitively anyway; it stays named here because the two must move
+    # together and a reader should not have to know that to see it.
+    "pyside6>=6.12.1,<6.13",
+    "shiboken6>=6.12.1,<6.13",
+    # Markdown rendering for the preview and the PDF export.
+    "markdown>=3.11.4,<4",
+    # Syntax highlighting inside fenced code blocks.  Markdown's codehilite
+    # extension -- used by both the preview and the PDF export -- is a silent
+    # no-op without it, so this is a runtime requirement, not a build tool.
+    "pygments>=2.21,<3",
+]
+
+[project.urls]
+Homepage = "https://neight.venkatarangan.com"
+Repository = "https://github.com/venkatarangan/neight"
+Changelog = "https://github.com/venkatarangan/neight/blob/main/CHANGELOG.md"
+
+[dependency-groups]
+build = [
+    "pyinstaller>=6.22.3,<7",
+    "pyinstaller-hooks-contrib>=2026.11",
+]
+dev = [
+    { include-group = "build" },
+    "pre-commit>=4.7,<5",
+    # The linter CI runs.  Pinned to a minor so a new rule cannot appear
+    # between a local run and the CI run of the same commit.
+    "ruff>=0.17.7,<0.18",
+]
+design = ["pillow>=13,<14"]
+
+[tool.uv]
+# Neight is a single-file application, not a library: there is nothing to
+# build or install, and `neight.py` is run directly.  Without this uv would
+# look for a build backend and refuse to resolve.
+package = false
