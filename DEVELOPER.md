@@ -770,11 +770,7 @@ packaging/             — the PyInstaller specs the build scripts use:
                          build), MAC-APP-STORE-SIGNING.md and
                          HANDOVER-MAC-APP-STORE.md and SIGNER-README-FIRST.md
                          plus a per-release SIGNER-VERIFY-<version>.md (the
-                         three documents sent to the signer with a build),
-                         SIGNER-DIAGNOSTIC-RUN.md with its answered
-                         SIGNER-DIAGNOSTIC-2026.084-RESULTS.md and the redacted
-                         sandbox-diagnostics-2026.084.txt — the run that found
-                         the sandbox root cause; plus
+                         three documents sent to the signer with a build); plus
                          AppxManifest.xml.template, msix_identity.json
                          and msix_assets/ for the MSIX package above.
 design/                — icon generators, MSIX asset generator, and

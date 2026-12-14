@@ -820,7 +820,7 @@ def _macos_markdown_is_default() -> bool:
 # Python's open()/pathlib bypass Qt's file engines entirely, so a plain read of
 # a just-picked file is denied with EPERM, while the very same path opens fine
 # through QFile.  A signed diagnostic run (2026-08-23, see
-# packaging/SIGNER-DIAGNOSTIC-RUN.md and the session note of the same date)
+# CHANGELOG.md under 2026.086)
 # proved this end to end: at the second Python's open() was denied, QtCore had
 # already minted and stored a valid bookmark for that exact path.
 #

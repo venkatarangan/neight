@@ -20,15 +20,10 @@ Note also that the repository stamps `CFBundleShortVersionString` with Neight's
 own version, yet the listing reads `1.0` — so something in the signing chain
 changes it. That is an open question, not a settled fact.
 
-> **Asking for a diagnostic run instead of a submission?**
-> [`SIGNER-DIAGNOSTIC-RUN.md`](SIGNER-DIAGNOSTIC-RUN.md) is the template — it
-> was sent for 2026.084 and answered on 2026-08-23, and that run found the root
-> cause. One claim in it is now known to be wrong: Powerbox **does** vend file
-> grants to an app with no provisioning profile, as long as it carries a real
-> Apple signature (Developer ID or Apple Development). A local identity is
-> therefore enough to reproduce sandbox behaviour here; only ad-hoc signatures
-> are denied at the panel. The diagnostic mode (`NEIGHT_SANDBOX_DIAG=1`)
-> remains in every build, off by default.
+> **Reproducing sandbox behaviour without a submission:** a real Apple
+> signature (Developer ID or Apple Development) is enough for Powerbox to grant
+> file access; only ad-hoc signatures are denied at the panel. The diagnostic
+> mode (`NEIGHT_SANDBOX_DIAG=1`) is in every build, off by default.
 
 > **Handing a build over?** Send
 > [`HANDOVER-MAC-APP-STORE.md`](HANDOVER-MAC-APP-STORE.md) and
@@ -113,7 +108,7 @@ diagnostic round, which resolved most of the original list:
    signature with no provisioning profile is enough for Powerbox to vend
    grants, so any Apple developer identity reproduces sandbox behaviour
    locally. The standing ask, if local reproduction is ever wanted here: an
-   export of the `Apple Development: Muthu Nedumaran (REDACTED)` identity,
+   export of the `Apple Development: Muthu Nedumaran` identity,
    which Muthu already holds.
 2. **The signing commands verbatim** — answered for 2026.084: nested code
    signed inside-out, no `--deep`, nothing edited by hand,
