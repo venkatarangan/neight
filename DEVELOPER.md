@@ -401,6 +401,20 @@ uv sync --group build
 ./buildme_mac_app.sh --publish       # ...and replace the public download
 ```
 
+**Keep your username out of a published build.** A uv-managed Python records
+its own install folder, and PyInstaller bundles that record, so the default
+location puts `/Users/<you>/...` inside the app. Before `--publish` or a signer
+handover, build with a copy installed somewhere neutral:
+
+```bash
+export UV_PYTHON_INSTALL_DIR=/Users/Shared/neight-build/python
+export UV_PROJECT_ENVIRONMENT=/Users/Shared/neight-build/venv
+export UV_PYTHON_PREFERENCE=only-managed
+export PYTHON_BIN=/Users/Shared/neight-build/venv/bin/python
+uv sync --locked --group build
+./buildme_mac_app.sh --no-bump --publish
+```
+
 `PYTHON_BIN` still overrides the interpreter if you need a specific one; left
 unset, the script uses `.venv/bin/python` that `uv sync` just created.
 
