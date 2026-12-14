@@ -67,16 +67,14 @@ speedup.
 - **Stable installs go through the stores** — both are live: Microsoft Store and
   Mac App Store (`id6800348235`, published under Muthu Nedumaran's account).
   These are the *only* stable channels.
-- **The live Mac App Store build is current.** 2026.086 — the fix for the
-  sandboxed file I/O bug (Qt's own security-scoped file engine owns the panel
-  grant; the 2026.082/083 bookmark attempt never worked) — has shipped and is
-  live on the Store as of 2026-08-24. Do not describe the Store build as
+- **The live Mac App Store build is current.** 2026.089 (App Store version
+  1.0.3) has been live since 2026-12-13. Do not describe the Store build as
   broken or as unable to open/save files; that was true only of builds before
   2026.086.
-- **Direct downloads come from the `dist-latest` branch**, which every build
-  republishes by amending its single commit and force-pushing. It is what the
-  website and `README.md` link to, so **any local build immediately becomes the
-  public download**. Both artifacts there are unsigned.
+- **Direct downloads come from the `dist-latest` branch**, which a build run
+  with `--publish` republishes by amending its single commit and force-pushing.
+  It is what the website and `README.md` link to. Both artifacts there are
+  unsigned.
 - **There are no GitHub Releases.** They were deleted once the stores took over;
   the version tags were kept. Do not reintroduce a release step — the two
   channels above are the whole distribution story, and `release_macos.sh` /

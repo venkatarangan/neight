@@ -40,3 +40,4 @@ file, and by these instead for anything current:
 | 2026-08-24 | [Two sandbox holes 2026.086 left open; a document lock so two instances stop overwriting each other; a sandbox compliance audit](2026-08-24-store-open-and-save-permission.md) |
 | 2026-09-06 | [A withdrawn sandbox grant reported the wrong error — the misclassification found, the root cause not yet](2026-09-06-sandbox-save-permission-misclassification.md) |
 | 2026-12-11 | [Root cause found in three months of logs: saving rewritten around one owner with retries and folder grants; toolchain moved to uv](2026-12-11-durable-saves-and-uv-toolchain.md) |
+| 2026-12-14 | [2026.089 live on the Mac App Store; docs updated, merged to `main`, Windows steps](2026-12-14-mac-store-release-and-windows-handoff.md) |

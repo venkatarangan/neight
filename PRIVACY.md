@@ -1,6 +1,6 @@
 # Privacy Policy for Neight
 
-**Last updated: August 20, 2026**
+**Last updated: December 14, 2026**
 
 ## Overview
 
@@ -43,6 +43,11 @@ Neight stores the following information **locally on your device only**:
   the preset dialogs always show the path actually in use. Recovery copies
   contain only unsaved text from the current document and are removed during
   normal save, open, new-file, and close operations.
+- **Unsaved-text safety copies** — when a save is refused, Neight keeps a copy
+  of your current text in its own folder until the write succeeds.
+- **Folder and file permissions** (Mac App Store version) — so that saving keeps
+  working, Neight stores macOS security-scoped bookmarks for the folders you
+  grant under **Settings → Writing Folders** and for files you open.
 - **Autosave diagnostic logs** — are created beside `settings.json` only when
   an autosave write fails or its watchdog reports a problem.
 
@@ -69,7 +74,7 @@ below.
 
 4. **URL validation** — when you use the "Insert Hyperlink" feature and ask the app to validate a URL, Neight makes a HEAD request to the URL you entered to check whether it is reachable. This request is made from your device directly to the target URL; no data is routed through any Neight server.
 
-5. **Neight Releases page** — choosing **Help → Neight Releases on GitHub** opens that page in your default browser. Neight itself makes no request; it simply hands the address to your browser.
+5. **Neight on GitHub** — choosing **Help → Neight on GitHub** opens the project page in your default browser. Neight itself makes no request; it simply hands the address to your browser.
 
 ### Automatically
 

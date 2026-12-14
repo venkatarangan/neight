@@ -9,6 +9,10 @@ Anything untagged is cross-platform.
 
 ## 2026.089 — 2026-12-11
 
+**Live on the Mac App Store since 2026-12-13** **[macOS]**, listed there as
+version 1.0.3 and requiring macOS 15 or later. The Windows build of this
+version, and its Microsoft Store update, have not been made yet.
+
 ### Fixed
 
 - **A file in OneDrive or Dropbox can be saved for as long as it is open.**

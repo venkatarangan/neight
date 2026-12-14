@@ -235,7 +235,7 @@ two `dist-latest` artifacts permanently one version apart. It also leaves the
 tree clean, so `build_msix.ps1` can run straight afterwards without an
 intervening commit.
 
-Either way, the last step force-pushes `dist\Neight.exe` to `dist-latest` —
+With `--publish`, the last step force-pushes `dist\Neight.exe` to `dist-latest` —
 see [Publishing a build](#publishing-a-build) — and the script points at
 `build_msix.ps1` for the Store package afterwards.
 
@@ -406,13 +406,14 @@ unset, the script uses `.venv/bin/python` that `uv sync` just created.
 The script validates the entitlements file, bumps `VERSION`, runs PyInstaller
 against `packaging/Neight.macos.spec`, measures the finished bundle and raises
 `LSMinimumSystemVersion` if it claims more than it can honour, ad-hoc signs
-without entitlements, and force-pushes the zip to `dist-latest`. Read the floor
+without entitlements, and, with `--publish`, force-pushes the zip to
+`dist-latest`. Read the floor
 line it prints — `Declared: 15.0   Actually required by the binaries: 15.0`,
 with no WARNING block, is success.
 
-> That last step is a publish. `dist-latest` is what the website and `README.md`
-> link to, so **any local build immediately becomes the public macOS download**.
-> Build deliberately, and commit the version bump afterwards.
+> `--publish` replaces the public macOS download that the website and
+> `README.md` link to. Without it the build stays in `dist/`. Commit the version
+> bump afterwards either way.
 
 ### The two channels
 
@@ -427,10 +428,9 @@ blocks it, right-click → **Open**, or `xattr -dr com.apple.quarantine
 bundle identifier `com.murasu.neight`. Signing and submission happen on the
 signer's machine, not here; this repository only produces the unsigned bundle.
 
-> **The live Store build is current.** **2026.086** — the first build carrying
-> the complete sandboxed file I/O fix — is signed and live on the Store as of
-> 2026-08-24. Earlier builds could not open any file and declared macOS 12
-> while their binaries needed macOS 26; neither is true of the current build.
+> **The live Store build is current.** **2026.089** (App Store version 1.0.3,
+> macOS 15 or later) has been live since 2026-12-13. It carries the rewritten
+> save path: retries, Neight's own bookmarks and Writing Folders.
 
 ### Signing for the Mac App Store
 
@@ -618,8 +618,8 @@ https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight-m
 https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight.exe
 ```
 
-Both `buildme_mac_app.sh` and `buildme.bat` publish to it automatically, as
-the last step of every successful build — nothing to run separately. Each
+Both `buildme_mac_app.sh` and `buildme.bat` publish to it when run with
+`--publish`, as the last step of a successful build. Each
 publish **amends** the branch's one existing commit and force-pushes, rather
 than adding a new commit on top, so the branch is always exactly one commit
 holding only the current binaries. Without that, it would slowly turn into

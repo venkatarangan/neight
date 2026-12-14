@@ -30,17 +30,22 @@ direct download.
 Neight is distributed through the app stores. They handle installation, updates
 and signing for you, and are the recommended route on both platforms.
 
+**New on the Mac App Store (2026.089, December 2026):** saving files in
+OneDrive, Dropbox and iCloud Drive now works reliably. A blocked save is kept
+safe and retried automatically, and **Settings → Writing Folders** lets you
+grant a folder once so every file in it can always be saved.
+
 - **macOS:** [Get Neight from the Mac App Store](https://apps.apple.com/app/neight/id6800348235?mt=12) — signed, sandboxed, and updated by the App Store. No Gatekeeper prompt.
 - **Windows:** [Get Neight from the Microsoft Store](https://apps.microsoft.com/detail/9pj70ndp41lv) — no SmartScreen prompt, because Microsoft re-signs every Store package.
 
 #### For developers — unsigned builds
 
-> These are the **latest builds**, published straight from a developer machine
-> on every build. They are **unsigned**: Windows shows a SmartScreen prompt and
-> macOS refuses to open them without the extra step described below. They move
-> ahead of the Store versions and receive no review, so treat them as
-> development builds rather than stable installs. There is no version history
-> here — each build replaces the last.
+> These builds are published by hand from a developer machine. They are
+> **unsigned**: Windows shows a SmartScreen prompt and macOS refuses to open
+> them without the extra step described below. They receive no review and can
+> be ahead of or behind the Store versions, so treat them as development builds
+> rather than stable installs. There is no version history here — each
+> published build replaces the last.
 
 - **Windows (x64):** [`Neight.exe`](https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight.exe)
 - **macOS (Apple Silicon):** [`Neight-mac-arm64-unsigned.app.zip`](https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight-mac-arm64-unsigned.app.zip)
@@ -301,9 +306,8 @@ Neight is a personal project, vibe-coded with AI assistance and brewed at [venka
 ## Changelog
 
 [CHANGELOG.md](CHANGELOG.md) records what changed in each build, tagged by
-platform. The most recent entries cover the sandbox fix that resolved the Mac
-App Store build's earlier inability to open or save files, and the macOS
-version floor it shipped with.
+platform. The most recent entry, 2026.089, covers the fix for saves refused in
+cloud-synced folders, the retry queue and Writing Folders.
 
 ---
 
