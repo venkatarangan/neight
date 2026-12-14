@@ -129,7 +129,8 @@ and the App Store path are all covered there.
 and the direct downloads come from the `dist-latest` branch. The GitHub Releases that used to exist were
 deleted once the stores took over, because they were a third channel nobody
 used, serving binaries that no longer matched what anyone should install. The
-version tags (`v2026.045` … `v2026.078`) were kept: they cost nothing and
+version tags (`v2026.045` … `v2026.065`, `release-2026.077` and
+`release-2026.078`) were kept: they cost nothing and
 `CHANGELOG.md` refers to those versions.
 
 There is therefore no release script to run. `release_macos.sh`,

@@ -14,6 +14,8 @@ and `DEVELOPER.md` hold the lasting reasoning.
 - **Git history was rewritten on 2026-12-14** to remove personal email
   addresses. Every commit ID changed. **Delete or rename any older clone and
   clone again**; pushing from an old clone would bring the old commits back.
+  The tags `v2026.077` and `v2026.078` could not be moved, so they are now
+  `release-2026.077` and `release-2026.078`.
 
 ## One-time setup on Windows
 
