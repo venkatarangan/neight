@@ -21,18 +21,29 @@ whose "nothing is pushed" and "which build is live" items are now settled.
 
 ## Windows, next
 
-```bat
-winget install astral-sh.uv
-git checkout main
-git pull
-uv sync --group build
-buildme.bat --no-bump --publish
-powershell -ExecutionPolicy Bypass -File build_msix.ps1
+Driven from WSL Ubuntu, with the clone at `C:\devtemp\neight`. Windows needs
+only Git, uv and (for the Store package) the Windows SDK.
+
+```bash
+winget.exe install Git.Git
+winget.exe install astral-sh.uv
+# run `wsl.exe --shutdown`, then reopen Ubuntu so PATH updates
+
+mkdir -p /mnt/c/devtemp && cd /mnt/c/devtemp
+git.exe clone https://github.com/venkatarangan/neight.git   # or: git.exe pull
+cd neight
+uv.exe run --locked --group build cmd.exe /c "buildme.bat --no-bump"
+# test dist/Neight.exe, then:
+uv.exe run --locked --group build cmd.exe /c "buildme.bat --no-bump --publish"
+powershell.exe -ExecutionPolicy Bypass -File build_msix.ps1
 ```
 
 Then upload `dist\Neight.msix` in Partner Center.
 
-- Open a new terminal after installing uv so it is on `PATH`.
+- Run `buildme.bat` through `uv run`: it calls a bare `pyinstaller`, which is
+  otherwise not on `PATH`.
+- Use `git.exe`, not WSL's `git`, in this folder. Both build scripts call
+  Windows Git, and mixing the two can make the tree look modified.
 - **`--no-bump` matters.** Without it Windows becomes 2026.090 and the two
   platforms drift apart. It also leaves the tree clean, which `build_msix.ps1`
   requires.
