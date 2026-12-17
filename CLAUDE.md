@@ -1,8 +1,9 @@
 # Working on Neight
 
-Conventions that are easy to get wrong here. For *current* state, read the
-newest file in [`session-notes/`](session-notes/) first — that is the handoff
-record, written for someone starting cold on another machine.
+Conventions that are easy to get wrong here. For *current* state, read
+`handover/HANDOVER.md` first — see [Handover](#handover-every-session-on-every-machine).
+It is local to the machine and never committed, so on a fresh clone it will not
+exist: use `git log`, `CHANGELOG.md` and `DEVELOPER.md` instead.
 
 ## The shape of the project
 
@@ -136,7 +137,25 @@ broken manifest. See `tests/README.md` for the manual procedure.
 
 - `CHANGELOG.md` entries are platform-tagged **[Windows]** / **[macOS]** /
   **[Both]** and say *why*, not just what.
-- Session notes are point-in-time records. A later session **supersedes** an
-  earlier one by saying what changed and linking back — it does not edit the
-  older note.
+- Anything that must outlive a session goes in `CHANGELOG.md` or `DEVELOPER.md`,
+  not in `handover/` (which is local and gitignored).
 - Pre-commit hooks check BOMs, line endings, and Tamil spelling.
+
+## Handover, every session, on every machine
+
+Neight is worked on from two machines, Windows and macOS. At the **end of every
+session, on whichever machine it ran**, write or update `handover/HANDOVER.md`
+there:
+
+- what the session did and why, the commits it made and whether they are pushed;
+- what was verified and how, and — just as important — what was **not**;
+- the owner's to-do list, in order, with the exact commands or clicks;
+- anything left open, and where things live on that machine.
+
+`handover/` is **gitignored on purpose and stays local to its machine**: never
+commit it, never copy it between machines, and do not mention one machine's
+paths in anything that is committed. Keep one current file (overwrite it each
+session, with a short "earlier sessions" list at the bottom) rather than a pile
+of dated ones. Do this even if the session was short or ended in a failure: the
+failure is the part the next session most needs to know.
+

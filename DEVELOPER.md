@@ -864,7 +864,7 @@ packaging/             — the PyInstaller specs the build scripts use:
 design/                — icon generators, MSIX asset generator, and
                          architecture infographic source
 knownbugs/             — documented Qt-level bugs, validation runs and fix records
-session-notes/         — per-session handoff records (see "Session notes" above)
+handover/              — local-only session handover, gitignored (see "Handover" below)
 tests/                 — regression suite, run in CI on ubuntu-latest
 screenshots/           — screenshots used in documentation
 dist/                  — build output (gitignored — see "Why dist/ Isn't on GitHub")
@@ -875,14 +875,18 @@ Also on GitHub: a `dist-latest` branch, unrelated to `main`'s history, that
 exists only to hold the current unsigned Mac and Windows build artifacts for
 an external code-signing workflow. See "Why `dist/` Isn't on GitHub" above.
 
-### Session notes
+### Handover
 
-[`session-notes/`](session-notes/) holds a handoff record per working
-session — what changed, why, what was verified and how, and what was left open.
-Written for a person or an AI assistant starting cold on another machine. Start
-with the newest one. **History was rewritten in July 2026 and again on
-2026-12-14**, so a clone older than that must be cloned again, not pulled or
-pushed from.
+`handover/HANDOVER.md` is the end-of-session record — what changed, what was
+verified (and what was not), and the owner's to-do list. It is **gitignored and
+local to each machine** (Windows and macOS each keep their own), so it never
+travels with the repository; anything that must outlive a session belongs in
+`CHANGELOG.md` or this file. `CLAUDE.md` makes writing it a standing end-of-session
+step. Session notes used to live in a tracked `session-notes/` folder; it was
+removed on 2026-12-17 and is still in git history (commit `6986287`).
+
+**History was rewritten in July 2026 and again on 2026-12-14**, so a clone older
+than that must be cloned again, not pulled or pushed from.
 
 ### Regression suite
 

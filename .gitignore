@@ -14,8 +14,7 @@ dist/
 # Personal working notes for a release in flight -- what to send the signer,
 # what to ask for back, which commands come next.  Deliberately not committed:
 # it is a to-do list for one person at one moment, and everything in it that
-# outlives the release belongs in CHANGELOG.md, DEVELOPER.md or a session note
-# instead.
+# outlives the release belongs in CHANGELOG.md or DEVELOPER.md instead.
 NEXT-STEPS-*.md
 
 # The bundle handed to the signer: the unsigned .app plus the handover and the
@@ -251,3 +250,10 @@ localtemp/
 local-logfiles/
 # Crash reports and screenshots pulled in from user machines for diagnosis
 errors/
+
+# Per-machine session handover (what happened, what is pending, the owner's to-do).
+# Written at the end of every session on BOTH the Windows and the macOS machine,
+# and deliberately never committed: it is local to the machine it was written on,
+# may name local paths, and goes stale the moment someone else works.  Anything
+# that should outlive a session belongs in CHANGELOG.md or DEVELOPER.md.
+handover/
