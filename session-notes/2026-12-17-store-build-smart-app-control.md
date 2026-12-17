@@ -65,6 +65,25 @@ override the writable settings (now stripped by `build_msix.ps1` and rejected by
 the checker, which caught exactly this in a Linux test folder), and the launch
 test could have touched this PC's real settings (it now seeds its own).
 
+## Later the same day: docs, cleanup, PII scan
+
+- **Docs.** The problem, who was hit, the fix and the side effect are now told in
+  order in `CHANGELOG.md` (2026.090), the README (news paragraph plus an
+  *If Neight does not open on Windows* section carrying the exact error text, so
+  an affected user can find it), and the website news card. Speed and size claims
+  are worded as "should" and "smaller download" because only the file contents
+  were measured (49 of 99.7 MB), not launch time or the `.msix` on Windows.
+- **Cleanup.** Every tracked file is referenced by something; nothing was
+  deleted. `.github/copilot-instructions.md` stays: it carries the Tamil spelling
+  and branch rules. Only caches created by test runs were removed.
+- **PII scan (cursory).** Tracked text: no personal email (only GitHub no-reply
+  addresses), no usernames or machine names, no secrets; `/Users/x` in tests is a
+  placeholder. Git authors and committers on every ref are the no-reply address.
+  The seven screenshots show no name or path. `docs/Neight-Presentation.pptx`
+  records the author's name as "last modified by", the same name already public as
+  the git author and licence holder. `errors/` is git-ignored and holds the
+  affected laptop's screenshots, including a user-profile path; keep it that way.
+
 ## Next
 
 1. On Windows: `powershell -ExecutionPolicy Bypass -File .\build_store.ps1`

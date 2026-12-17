@@ -31,7 +31,7 @@
 # it passed every test before release.  In onedir every file is part of the
 # package and covered by the Store signature, and nothing is unpacked at run
 # time.  That also removes the per-launch extraction and the antivirus scan of
-# a hundred fresh files, which is most of Neight's start-up time.
+# a hundred fresh files, which the onefile build paid for on every launch.
 #
 # build_msix.ps1 refuses to package anything that is not this layout, and
 # tests/test_windows_packaging.py fails if this arrangement is changed.

@@ -11,29 +11,46 @@ Anything untagged is cross-platform.
 
 **[Windows]** A Windows-only release; the Mac stays on 2026.089.
 
+### What went wrong
+
+The Microsoft Store build of 2026.089 shipped as a **single exe**. Such an exe
+carries about 115 DLL and `.pyd` files inside itself and unpacks them into a
+temporary folder every time Neight starts. Microsoft signs the Store package,
+but that signature covers only the files *inside* it, so the unpacked copies are
+unsigned and unknown to Windows.
+
+**Who was affected.** Anyone who installed or updated to 2026.089 from the Store
+on a PC with **Smart App Control** turned on. Windows refused to load the
+unpacked files and Neight would not open, showing *DLL load failed while
+importing unicodedata: An Application Control policy has blocked this file* (or
+*Part of this app has been blocked*). PCs with Smart App Control off ran it
+normally, which is how it passed testing. The Mac and the Mac App Store build
+are not involved.
+
 ### Fixed
 
-- **The Microsoft Store build of 2026.089 would not start on a PC with Smart App
-  Control on.** **[Windows]** It showed *DLL load failed while importing
-  unicodedata: An Application Control policy has blocked this file*. That build
-  was a single exe that unpacked about 115 DLLs into `%TEMP%` on every launch;
-  Microsoft's signature covers only what is inside the package, so Windows
-  refused those unsigned copies. It worked on every PC with the protection off,
-  which is why testing never caught it. The Store build is now a folder with
-  every file inside the signed package and nothing unpacked at run time, and
-  `build_msix.ps1` refuses to package anything else. Only the Store build is
-  affected: the unsigned direct download is still blocked outright by Smart App
-  Control, so use the Store version on such a PC.
+- **The Store build now opens on PCs with Smart App Control on.** **[Windows]**
+  It is a folder instead of a single exe: every file is inside the signed
+  package and nothing is unpacked at run time. The build scripts now refuse to
+  package anything else, and an automated check fails if that is ever undone. No
+  action is needed on your side except updating when 2026.090 appears in the
+  Store.
+- **The unsigned direct download still cannot run under Smart App Control.**
+  **[Windows]** It is not Store-signed, so Windows blocks it outright, with no
+  *Run anyway*. Use the Store version on such a PC.
 
-### Faster
+### Faster, as a side effect
 
-- **Starts faster and installs smaller.** **[Windows]** No per-launch unpacking
-  or antivirus scan of a hundred fresh files. The package drops Qt parts a text
-  editor never loads (Qt Quick, software OpenGL, Qt PDF, the on-screen keyboard
-  and 99 translation files): 49 MB of the previous 99.7 MB of files.
-- **Four DLLs fewer loaded at launch.** **[Both]** `ssl`, `urllib.request`,
-  `webbrowser` and `subprocess` are now imported only by the rare action that
-  uses them (a web search, an image-link check, New Window).
+- **Should start faster.** **[Windows]** Nothing is unpacked, and no fresh files
+  are scanned by antivirus, at launch any more; the old build did both every
+  time. The package also drops Qt parts a text editor never loads (Qt Quick, a
+  software OpenGL renderer, Qt PDF, the on-screen keyboard and 99 translation
+  files): 49 MB of the previous 99.7 MB of files, so the download is smaller
+  too. Neither gain has been timed on Windows yet.
+- **Fewer libraries loaded at launch.** **[Both]** `ssl`, `urllib.request`,
+  `webbrowser` and `subprocess` are imported only by the rare action that uses
+  them (a web search, an image-link check, New Window), saving four DLL loads on
+  Windows at every start.
 
 ---
 
