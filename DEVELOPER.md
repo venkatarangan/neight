@@ -860,9 +860,12 @@ packaging/             — the PyInstaller specs the build scripts use:
                          plus a per-release SIGNER-VERIFY-<version>.md (the
                          three documents sent to the signer with a build); plus
                          AppxManifest.xml.template, msix_identity.json
-                         and msix_assets/ for the MSIX package above.
-design/                — icon generators, MSIX asset generator, and
-                         architecture infographic source
+                         msix_assets/ for the MSIX package above, and
+                         store-art/ (Partner Center poster and box art;
+                         dark is the submitted one, light is a backup).
+design/                — icon generators, MSIX asset generator, Store art
+                         generator (gen_store_art.py), and architecture
+                         infographic source
 knownbugs/             — documented Qt-level bugs, validation runs and fix records
 handover/              — local-only session handover, gitignored (see "Handover" below)
 tests/                 — regression suite, run in CI on ubuntu-latest
