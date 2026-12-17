@@ -200,7 +200,7 @@ rmdir /s /q "%STAGE%" >nul 2>&1
 if "%PUBLISH_RESULT%"=="0" (
     echo Published %ARTIFACT_NAME% to '%DIST_LATEST_BRANCH%'.
     echo Raw URL: https://raw.githubusercontent.com/venkatarangan/neight/%DIST_LATEST_BRANCH%/dist/%ARTIFACT_NAME%
-) else (
+) else if defined DO_PUBLISH (
     echo Warning: could not publish to '%DIST_LATEST_BRANCH%' ^(see above^).
     echo The local build in dist\ is unaffected; re-run this script to retry.
 )
