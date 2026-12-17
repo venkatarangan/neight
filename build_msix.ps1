@@ -1,6 +1,12 @@
 #Requires -Version 5.1
-# Packages dist\Neight.exe (built by buildme.bat) as an MSIX package for
-# Microsoft Store submission or local sideload testing.
+# Packages the dist\Neight\ FOLDER (the onedir build made by buildme.bat) as an
+# MSIX package for Microsoft Store submission or local sideload testing.
+#
+# It must be the folder, never the single-file dist\Neight.exe.  Microsoft signs
+# the package and that signature covers the files in it.  A onefile exe unpacks
+# its DLLs into %TEMP% at every launch, where they are unsigned and unknown, so
+# Smart App Control blocks them and the app will not start (this is what broke
+# 2026.089).  See packaging\Neight.windows.spec.
 #
 # Requires: Windows SDK (makeappx.exe / signtool.exe) -- installed with
 #           Visual Studio, or standalone from
@@ -31,9 +37,10 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-$Exe = "dist\Neight.exe"
+$AppDir = "dist\Neight"
+$Exe = "$AppDir\Neight.exe"
 if (-not (Test-Path $Exe)) {
-    Write-Error "Windows build not found: $Exe`nRun buildme.bat first."
+    Write-Error "Windows folder build not found: $Exe`nRun buildme.bat first -- it builds dist\Neight\ for the Store."
     exit 1
 }
 
@@ -127,8 +134,20 @@ if (Test-Path $Staging) {
 New-Item -ItemType Directory -Path $Staging | Out-Null
 New-Item -ItemType Directory -Path "$Staging\Assets" | Out-Null
 
-Copy-Item $Exe "$Staging\Neight.exe"
+# The whole onedir folder: Neight.exe plus _internal\ (Python, Qt, every .pyd).
+Copy-Item "$AppDir\*" $Staging -Recurse -Force
 Copy-Item "packaging\msix_assets\Assets\*" "$Staging\Assets\" -Recurse
+
+# Running dist\Neight\Neight.exe by hand makes Neight write settings.json and a
+# log beside it.  Inside the read-only package that settings file would override
+# the writable one in AppData (settings would silently stop saving) and would
+# publish this machine's paths.  Never ship them.
+$Stray = @(Get-ChildItem $Staging -File -Force |
+    Where-Object { $_.Name -in @("settings.json", "config.json", ".write_test") -or $_.Name -like "neight_autosave_*.log" })
+foreach ($f in $Stray) {
+    Write-Warning "Removed $($f.Name) from the package: it was left in dist\Neight by running the app there."
+    Remove-Item $f.FullName -Force
+}
 
 $Template = Get-Content "packaging\AppxManifest.xml.template" -Raw
 $Manifest = $Template `
@@ -152,6 +171,32 @@ $($_.Exception.Message)
     exit 1
 }
 
+# ── Refuse a layout the Store would sign and Windows would then block ────────
+# check_package_layout.py rejects a onefile exe, a missing _internal\, and any
+# bundled DLL whose imports are neither in the folder nor in System32.
+
+# Prefer the project's own venv: it has pefile (via PyInstaller), which the
+# import-closure part of the check needs.  A Store "python.exe" alias stub is
+# skipped -- it opens the Store instead of running anything.
+$VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+$Python = @(
+    $VenvPython,
+    (Get-Command python -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }),
+    (Get-Command py -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+) | Where-Object { $_ -and (Test-Path $_) -and ($_ -notlike "*\WindowsApps\*") } | Select-Object -First 1
+if ($Python -and $Python -ne $VenvPython) {
+    Write-Warning "Using $Python because .venv was not found; the DLL import check is skipped without pefile. 'uv sync --locked --group build' restores it."
+}
+if (-not $Python) {
+    Write-Error "No Python found to run packaging\check_package_layout.py. Run 'uv sync --locked --group build' first, or use build_store.ps1."
+    exit 1
+}
+& $Python "packaging\check_package_layout.py" $Staging
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "The staged package failed the layout check above. Nothing was packed."
+    exit 1
+}
+
 # ── Pack ───────────────────────────────────────────────────────────────────
 
 $OutMsix = "dist\Neight.msix"
@@ -163,7 +208,9 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 Write-Host ""
-Write-Host "Created $OutMsix"
+$StagedFiles = @(Get-ChildItem $Staging -Recurse -File).Count
+$MsixMB = [math]::Round((Get-Item $OutMsix).Length / 1MB, 1)
+Write-Host "Created $OutMsix  ($MsixMB MB, $StagedFiles files, all inside the signed package)"
 
 # ── Optional local test signing ───────────────────────────────────────────────
 

@@ -6,6 +6,17 @@ REM   buildme.bat                   bump version, build, keep it local
 REM   buildme.bat --publish         ...and make it the public download
 REM   buildme.bat --no-bump         rebuild at the committed VERSION
 REM   buildme.bat --no-bump --publish
+REM   buildme.bat --no-bump --store-only    just the Microsoft Store folder build
+REM
+REM Two builds come out of packaging\Neight.windows.spec:
+REM   dist\Neight\Neight.exe   onedir.  THE STORE BUILD: build_msix.ps1 packages
+REM                            this folder.  Every DLL is inside the signed
+REM                            package, which Smart App Control requires.
+REM   dist\Neight.exe          onefile.  The unsigned direct download only.
+REM                            Never submit this one to the Store: it unpacks
+REM                            unsigned DLLs into %%TEMP%% and is blocked at start.
+REM
+REM Set NEIGHT_NO_PAUSE=1 to skip the closing "press any key" (build_store.ps1 does).
 REM
 REM Publishing is opt-in.  It used to be the unconditional last step, so every
 REM local build instantly replaced the unsigned download the website and README
@@ -32,20 +43,28 @@ REM between.
 REM Both flags, in either order.
 set "SKIP_BUMP="
 set "DO_PUBLISH="
+set "STORE_ONLY="
 :parse_args
 if "%~1"=="" goto :args_done
 if /i "%~1"=="--no-bump" set "SKIP_BUMP=1" & shift & goto :parse_args
 if /i "%~1"=="--publish" set "DO_PUBLISH=1" & shift & goto :parse_args
+if /i "%~1"=="--store-only" set "STORE_ONLY=1" & shift & goto :parse_args
 echo Error: unknown option: %~1
-echo Usage: buildme.bat [--publish] [--no-bump]
+echo Usage: buildme.bat [--publish] [--no-bump] [--store-only]
 exit /b 1
 :args_done
+REM The public download is the onefile exe, which --store-only does not build.
+REM Publishing would otherwise push whatever stale dist\Neight.exe is lying around.
+if defined STORE_ONLY if defined DO_PUBLISH (
+    echo Error: --publish needs the direct-download exe, which --store-only skips.
+    exit /b 1
+)
 if defined SKIP_BUMP goto :skip_bump
 
 python increment_version.py
 if errorlevel 1 (
     echo Error: Failed to increment version number
-    pause
+    if not defined NEIGHT_NO_PAUSE pause
     exit /b 1
 )
 goto :after_bump
@@ -59,20 +78,50 @@ for /f "tokens=3" %%v in ('findstr /b /c:"VERSION = " neight.py') do set "BUILD_
 echo Building version %BUILD_VERSION%
 
 echo.
-echo Starting PyInstaller build...
+echo Starting PyInstaller build 1 of 2: the Store folder ^(onedir^)...
 echo.
 
 REM Build from the committed Windows spec.
 REM Do NOT go back to a bare "pyinstaller ... neight.py" command line: that
 REM regenerates a spec file in the repo root and used to clobber the macOS
 REM build input on every Windows build.
-pyinstaller packaging\Neight.windows.spec
+REM The layout is chosen by NEIGHT_LAYOUT; each gets its own work folder so the
+REM two builds can never reuse each other's intermediate files.
+set "NEIGHT_LAYOUT=onedir"
+pyinstaller --noconfirm --distpath dist --workpath build\onedir packaging\Neight.windows.spec
 if errorlevel 1 (
-    echo Error: PyInstaller build failed
-    pause
+    echo Error: PyInstaller build failed ^(onedir^)
+    if not defined NEIGHT_NO_PAUSE pause
     exit /b 1
 )
 
+REM Stop a layout Windows would block before anyone packages or uploads it.
+python packaging\check_package_layout.py dist\Neight
+if errorlevel 1 (
+    echo Error: the Store folder build failed the layout check above.
+    if not defined NEIGHT_NO_PAUSE pause
+    exit /b 1
+)
+
+if defined STORE_ONLY (
+    echo.
+    echo Skipping the direct-download exe ^(--store-only^).
+    goto :builds_done
+)
+
+echo.
+echo Starting PyInstaller build 2 of 2: the direct-download exe ^(onefile^)...
+echo.
+set "NEIGHT_LAYOUT=onefile"
+pyinstaller --noconfirm --distpath dist --workpath build\onefile packaging\Neight.windows.spec
+if errorlevel 1 (
+    echo Error: PyInstaller build failed ^(onefile^)
+    if not defined NEIGHT_NO_PAUSE pause
+    exit /b 1
+)
+
+:builds_done
+set "NEIGHT_LAYOUT="
 echo.
 echo ========================================
 echo Build completed successfully!
@@ -170,6 +219,6 @@ if "%PUBLISH_RESULT%"=="0" (
     echo What is in dist\ here is a local artifact only.
 )
 echo.
-echo For the Microsoft Store, package it with build_msix.ps1.
+echo For the Microsoft Store, package it with build_msix.ps1 ^(it takes dist\Neight\^).
 echo.
-pause
+if not defined NEIGHT_NO_PAUSE pause

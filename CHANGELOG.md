@@ -7,11 +7,44 @@ Anything untagged is cross-platform.
 
 ---
 
+## 2026.090 — 2026-12-17
+
+**[Windows]** A Windows-only release; the Mac stays on 2026.089.
+
+### Fixed
+
+- **The Microsoft Store build of 2026.089 would not start on a PC with Smart App
+  Control on.** **[Windows]** It showed *DLL load failed while importing
+  unicodedata: An Application Control policy has blocked this file*. That build
+  was a single exe that unpacked about 115 DLLs into `%TEMP%` on every launch;
+  Microsoft's signature covers only what is inside the package, so Windows
+  refused those unsigned copies. It worked on every PC with the protection off,
+  which is why testing never caught it. The Store build is now a folder with
+  every file inside the signed package and nothing unpacked at run time, and
+  `build_msix.ps1` refuses to package anything else. Only the Store build is
+  affected: the unsigned direct download is still blocked outright by Smart App
+  Control, so use the Store version on such a PC.
+
+### Faster
+
+- **Starts faster and installs smaller.** **[Windows]** No per-launch unpacking
+  or antivirus scan of a hundred fresh files. The package drops Qt parts a text
+  editor never loads (Qt Quick, software OpenGL, Qt PDF, the on-screen keyboard
+  and 99 translation files): 49 MB of the previous 99.7 MB of files.
+- **Four DLLs fewer loaded at launch.** **[Both]** `ssl`, `urllib.request`,
+  `webbrowser` and `subprocess` are now imported only by the rare action that
+  uses them (a web search, an image-link check, New Window).
+
+---
+
 ## 2026.089 — 2026-12-11
 
 **Live on the Mac App Store since 2026-12-13** **[macOS]**, listed there as
-version 1.0.3 and requiring macOS 15 or later. The Windows build of this
-version, and its Microsoft Store update, have not been made yet.
+version 1.0.3 and requiring macOS 15 or later.
+
+**Windows build published as the direct download on 2026-12-14** **[Windows]**.
+Its Microsoft Store update (package `2026.89.0.0`) passed certification but does
+not start on PCs with Smart App Control on; see 2026.090 above.
 
 ### Fixed
 

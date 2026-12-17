@@ -5,12 +5,10 @@
 
 import sys
 import os
-import subprocess
 import json
 import re
 import math
 import time
-import webbrowser
 import unicodedata
 import ctypes
 import hashlib
@@ -18,7 +16,11 @@ import html
 import threading
 import random
 import shutil
-import urllib.request
+# subprocess, webbrowser and urllib.request are deliberately NOT imported here.
+# Each serves one rare action (New Window, Open Folder, a web search, an image-URL
+# check) and is imported inside it.  urllib.request is the costly one: it pulls in
+# ssl, http.client and email, which in the frozen Windows build means loading
+# _ssl.pyd, libcrypto, libssl and _socket.pyd on every launch for nothing.
 import platform
 import base64
 import errno
@@ -28,7 +30,7 @@ from typing import Optional
 from urllib.parse import quote_plus
 
 # Version information
-VERSION = "2026.089"
+VERSION = "2026.090"
 
 DEFAULT_GOOGLE_SEARCH_URL_PREFIX = "https://www.google.com/search?q="
 DEFAULT_SORKUVAI_SEARCH_URL_PREFIX = "https://sorkuvai.tn.gov.in/?q="
@@ -5515,6 +5517,7 @@ class Notepad(QMainWindow):
 
     def new_window(self):
         try:
+            import subprocess
             if getattr(sys, "frozen", False):
                 cmd = [sys.executable, "--new-window-empty"]
             else:
@@ -6469,6 +6472,7 @@ class Notepad(QMainWindow):
                 # withdrawn.
                 opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
             elif sys.platform == "win32":
+                import subprocess
                 subprocess.run(["explorer", str(folder)], check=False)
                 opened = True
             else:
@@ -7210,6 +7214,8 @@ class Notepad(QMainWindow):
         # Basic URL validation
         try:
             # Try to parse the URL
+            import urllib.error
+            import urllib.request
             from urllib.parse import urlparse
             parsed = urlparse(url)
             if not parsed.netloc:
@@ -11006,6 +11012,7 @@ th {{ background-color: {table_head_bg}; }}
 
         url = f"{self._google_search_url_prefix}{quote_plus(cleaned)}"
         try:
+            import webbrowser
             webbrowser.open(url)
             self.status.showMessage(f'Google search: "{cleaned}"', 2000)
         except Exception as exc:
@@ -11020,6 +11027,7 @@ th {{ background-color: {table_head_bg}; }}
         # Sorkuvai works with URL-encoded UTF-8 query text.
         url = f"{self._sorkuvai_search_url_prefix}{quote_plus(cleaned)}"
         try:
+            import webbrowser
             webbrowser.open(url)
             self.status.showMessage(f'Sorkuvai search: "{cleaned}"', 2000)
         except Exception as exc:

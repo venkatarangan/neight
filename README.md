@@ -30,10 +30,16 @@ direct download.
 Neight is distributed through the app stores. They handle installation, updates
 and signing for you, and are the recommended route on both platforms.
 
-**New on the Mac App Store (2026.089, December 2026):** saving files in
-OneDrive, Dropbox and iCloud Drive now works reliably. A blocked save is kept
-safe and retried automatically, and **Settings → Writing Folders** lets you
-grant a folder once so every file in it can always be saved.
+**New in 2026.089 (December 2026):** a blocked save is now kept safe and
+retried automatically. On the Mac App Store, saving files in OneDrive, Dropbox
+and iCloud Drive now works reliably, and **Settings → Writing Folders** lets you
+grant a folder once so every file in it can always be saved. Windows gets a fix
+for an occasional save failure.
+
+**New in 2026.090 (Windows):** fixes the Microsoft Store version of 2026.089 not
+opening on PCs with Smart App Control turned on, and starts faster. It reaches
+the Store once certified; until then 2026.089 from the Store will not open on such
+a PC.
 
 - **macOS:** [Get Neight from the Mac App Store](https://apps.apple.com/app/neight/id6800348235?mt=12) — signed, sandboxed, and updated by the App Store. No Gatekeeper prompt.
 - **Windows:** [Get Neight from the Microsoft Store](https://apps.microsoft.com/detail/9pj70ndp41lv) — no SmartScreen prompt, because Microsoft re-signs every Store package.
@@ -64,6 +70,7 @@ branch. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 1. Download `Neight.exe` and copy it to any folder.
 2. Double-click to run. Because this copy isn't Store-signed, Windows Defender SmartScreen may appear — click **More info → Run anyway**.
+3. On a PC with **Smart App Control** on, Windows blocks this unsigned file outright and there is no *Run anyway*. Use the Store version instead.
 
 ### Install on macOS
 

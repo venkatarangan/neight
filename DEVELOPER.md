@@ -53,7 +53,7 @@ Windows and [macOS](#macos) for the Mac.
 
 ## Requirements
 
-- Python 3.11+ (`requires-python = ">=3.11,<3.16"`; the upper bound is
+- Python 3.11+ (`requires-python = ">=3.11,<3.15"`; the upper bound is
   PySide6's). uv installs a matching interpreter itself — **but a macOS release
   build has one extra requirement on it, below.**
 - PySide6 / shiboken6 6.11.x (Qt 6) — **not 6.12**, see below
@@ -171,6 +171,23 @@ Both are **unsigned**, always the newest build, and carry no version history —
 each build replaces the last. These are the links to give a developer or a
 technical tester.
 
+### Check your Git identity first
+
+The publish step makes a commit on `dist-latest`, in a temporary clone, so it
+takes your **global** Git identity, and that address is public once pushed.
+Each machine has its own, and on Windows `git.exe` and WSL's `git` have
+separate ones. Check the one the build will use:
+
+```bash
+git config --global user.email       # macOS
+git.exe config --global user.email   # Windows, from WSL
+```
+
+It should be the GitHub `noreply` address. If a publish has already gone out
+with another one, set it and publish again: the branch's single commit is
+amended and force-pushed. GitHub may serve the old commit by its ID for a
+while afterwards.
+
 ### Commit the version bump
 
 The build scripts bump `VERSION` in `neight.py` and leave the tree dirty by
@@ -184,7 +201,7 @@ carry the same version number, not one of its own.
 
 ### Going to the stores
 
-- **Microsoft Store:** package `dist\Neight.exe` with `build_msix.ps1` and
+- **Microsoft Store:** package the `dist\Neight\` folder with `build_msix.ps1` and
   submit through Partner Center. See
   [Microsoft Store (MSIX) Packaging](#microsoft-store-msix-packaging) below.
 - **Mac App Store:** signing and submission happen on someone else's machine.
@@ -199,14 +216,52 @@ associations — the Windows-specific counterpart to [macOS](#macos) below.
 
 ### Building the app
 
-```bat
-buildme.bat
+**For the Microsoft Store, one command does everything** — checks the tools,
+builds, launch-tests and packages `dist\Neight.msix`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_store.ps1                 # tools already installed
+powershell -ExecutionPolicy Bypass -File .\build_store.ps1 -InstallTools   # installs uv, git, Windows SDK first
 ```
 
-increments `VERSION` and runs PyInstaller against the checked-in
-`packaging\Neight.windows.spec`. **uv has to be installed on the Windows
-machine too** — `winget install astral-sh.uv` — because the script resolves its
-interpreter the same way the macOS one does.
+Python itself is not installed by hand: uv fetches the exact 3.14 the lock
+needs. The only tool that is not obvious is the Windows SDK, for `makeappx.exe`.
+The script builds the version already committed (no bump), so commit first.
+
+Underneath, `buildme.bat` runs PyInstaller against the checked-in
+`packaging\Neight.windows.spec` **twice, for two different layouts**:
+
+| Output | Layout | For |
+|---|---|---|
+| `dist\Neight\Neight.exe` + `_internal\` | onedir | **the Microsoft Store** — `build_msix.ps1` packages this folder |
+| `dist\Neight.exe` | onefile | the unsigned direct download only (`--store-only` skips it) |
+
+```bat
+buildme.bat                 # bump VERSION, build both
+buildme.bat --no-bump --store-only
+```
+
+**The Store build must never be onefile.** A onefile exe unpacks about 115 DLLs
+and `.pyd` files into `%TEMP%` on every launch. Microsoft's signature covers the
+files *in the package*, so on a PC with **Smart App Control** on, Windows
+refuses the unpacked copies and the app dies at start with *DLL load failed
+while importing unicodedata: An Application Control policy has blocked this
+file* (2026.089 shipped like this). A PC with the protection off runs it fine,
+so it passes every ordinary test. The rule is enforced three times:
+`packaging\check_package_layout.py` after the build and again inside
+`build_msix.ps1`, and `tests/test_windows_packaging.py` in CI. The checker also
+reads every bundled DLL's import table and fails if one needs a library that is
+neither in the folder nor in System32, which is how an over-trimmed bundle would
+show itself. Smart App Control is a Windows setting, so the last proof is manual:
+install a Partner Center *package flight* on a PC with it on.
+
+The spec also leaves out Qt parts a text editor never loads (Qt Quick/Qml, the
+on-screen keyboard, software OpenGL, Qt PDF, translations — about half the
+bundle) and keeps UPX off. Before dropping any further DLL, check the PE import
+tables of what remains, as the spec's comment describes.
+
+**uv has to be installed on the Windows machine** — `winget install astral-sh.uv`
+— because the script resolves its interpreter the same way the macOS one does.
 
 For a release build, use an environment holding the runtime dependencies plus
 PyInstaller and **nothing else**. This is not theoretical: an ordinary
@@ -236,6 +291,19 @@ two `dist-latest` artifacts permanently one version apart. It also leaves the
 tree clean, so `build_msix.ps1` can run straight afterwards without an
 intervening commit.
 
+**From a WSL shell,** with the clone on the Windows drive:
+
+```bash
+uv.exe run --locked --group build cmd.exe /c "buildme.bat --no-bump"
+powershell.exe -ExecutionPolicy Bypass -File build_msix.ps1
+```
+
+If that clone was made with WSL's `git` rather than `git.exe`, `build_msix.ps1`
+refuses to run over *"uncommitted changes"* that are not there: the clone
+tracks Unix file permissions, which Windows cannot see, so
+`buildme_mac_app.sh` looks modified. `git config core.filemode false` in the
+repository fixes it.
+
 With `--publish`, the last step force-pushes `dist\Neight.exe` to `dist-latest` —
 see [Publishing a build](#publishing-a-build) — and the script points at
 `build_msix.ps1` for the Store package afterwards.
@@ -255,7 +323,8 @@ Store install never shows the SmartScreen prompt the direct download does.
 
 ### Microsoft Store (MSIX) Packaging
 
-Packages the existing `Neight.exe` as a classic Win32 app under the
+Packages the **onedir folder `dist\Neight\`** (never the single-file
+`dist\Neight.exe`; see above) as a classic Win32 app under the
 **Desktop Bridge** (`EntryPoint="Windows.FullTrustApplication"`), not a
 native UWP rewrite — no application source changes are needed.
 
@@ -273,19 +342,19 @@ byte-for-byte, or the package is rejected.
 **Building:**
 
 ```powershell
-buildme.bat                 # produces dist\Neight.exe, as usual
+buildme.bat                 # produces dist\Neight\ (Store) and dist\Neight.exe (download)
 build_msix.ps1              # produces dist\Neight.msix
 ```
 
 Use `buildme.bat --no-bump` when repackaging an already-committed version —
 `build_msix.ps1` refuses to run while the tree has uncommitted changes, since
 a Store submission must always trace back to source on `main`. Build the
-`.exe` from the clean environment above first — the MSIX packages whatever
-`dist\Neight.exe` happens to be, so a development-environment build ships the
-same bloat to the Store.
+build from the clean environment above first — the MSIX packages whatever
+is in `dist\Neight\`, so a development-environment build ships the same bloat
+to the Store.
 
 `build_msix.ps1` also converts `VERSION` into the 4-part numeric version MSIX
-requires (`"2026.086"` → `2026.86.0.0`); stages `Neight.exe`, the logo assets
+requires (`"2026.086"` → `2026.86.0.0`); stages the whole `dist\Neight\` folder, the logo assets
 from `packaging/msix_assets/Assets/` (regenerate from `neight.ico` with
 `python design/gen_msix_assets.py`), and a rendered
 `packaging/AppxManifest.xml.template` into `dist\msix_staging\`, deleting and
@@ -773,10 +842,14 @@ uv.lock                — the exact resolved versions, committed; this is what
                          a build actually links against
 buildme.bat            — Windows build script
 buildme_mac_app.sh     — macOS build script
-build_msix.ps1         — packages dist\Neight.exe as a Microsoft Store MSIX
+build_msix.ps1         — packages the dist\Neight\ folder as a Microsoft Store MSIX
                          (see "Microsoft Store (MSIX) Packaging" above)
+build_store.ps1        — one command: tools check, build, launch test, MSIX
 packaging/             — the PyInstaller specs the build scripts use:
-                         Neight.windows.spec (EXE) and Neight.macos.spec (BUNDLE).
+                         Neight.windows.spec (onedir for the Store, onefile for the
+                         direct download) and Neight.macos.spec (BUNDLE), plus
+                         check_package_layout.py, which refuses a Windows folder
+                         build that Smart App Control would block.
                          These are build inputs, not generated output — do not
                          build with a bare `pyinstaller ... neight.py`, which
                          overwrites a spec instead of using one.
@@ -807,9 +880,9 @@ an external code-signing workflow. See "Why `dist/` Isn't on GitHub" above.
 [`session-notes/`](session-notes/) holds a handoff record per working
 session — what changed, why, what was verified and how, and what was left open.
 Written for a person or an AI assistant starting cold on another machine. Start
-with the newest one; **if you are picking this repository up on Windows for the
-first time in a while, read its opening section before running `git pull`** —
-the July 2026 history rewrite means an old clone cannot fast-forward.
+with the newest one. **History was rewritten in July 2026 and again on
+2026-12-14**, so a clone older than that must be cloned again, not pulled or
+pushed from.
 
 ### Regression suite
 
@@ -825,6 +898,7 @@ QT_QPA_PLATFORM=offscreen python3 tests/test_input_gestures.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_selection_counts.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_unsaved_prompt.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_sandbox_qt_io.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_windows_packaging.py
 ```
 
 Each exits non-zero on failure and prints failures as GitHub Actions

@@ -72,6 +72,7 @@ jobs:
           uv run python tests/test_sandbox_qt_io.py
           uv run python tests/test_document_lock.py
           uv run python tests/test_durable_saves.py
+          uv run python tests/test_windows_packaging.py
 
   lint:
     name: Lint

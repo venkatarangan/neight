@@ -13,6 +13,7 @@ QT_QPA_PLATFORM=offscreen python3 tests/test_unsaved_prompt.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_sandbox_qt_io.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_document_lock.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_durable_saves.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_windows_packaging.py
 ```
 
 Each script exits non-zero on failure and prints failures as GitHub Actions
@@ -122,6 +123,19 @@ runtime dependencies.
   hand the document on. Not sandbox-specific: New Window is a separate process
   on Windows too, so nothing here forces the macOS gate.
 
+- **`test_windows_packaging.py`** — the Store build must stay a *onedir* folder.
+  2026.089 shipped as a onefile exe that unpacks its DLLs into `%TEMP%` at every
+  launch; Microsoft signs only what is in the package, so Smart App Control
+  blocked those files and the app would not start (`DLL load failed while
+  importing unicodedata`). CI cannot run Windows, so this guards the rules that
+  prevent it: the spec defaults to onedir with UPX off, `build_msix.ps1` stages
+  the whole folder and runs `packaging/check_package_layout.py`, and that
+  checker rejects a onefile launcher, a missing `_internal`, and any bundled DLL
+  importing a library that is not in the folder (the over-trimmed-bundle crash;
+  tested with a stand-in PE reader). It also fails if `import neight` loads
+  `ssl`, `urllib.request`, `http.client` or `webbrowser`, which cost four DLL
+  loads on every frozen launch.
+
 Not covered here — these need a real trackpad, keyboard or Finder, so they stay
 manual: the *feel* of pinch-to-zoom (the arithmetic is covered above, the
 calibration is not), Tamil/English keyboard switching, and the macOS file
@@ -136,3 +150,11 @@ path, so neither can catch a broken manifest. Install the built package with
 `Add-AppxPackage -Register dist\msix_staging\AppxManifest.xml` (Developer Mode)
 and check `.txt`, `.md` and `.markdown` by hand. This is the gap that let the
 association break reach users.
+
+**Smart App Control is manual too.** It is a Windows setting, so no test here can
+turn it on. After building, install the package from a Partner Center *package
+flight* on a PC with Smart App Control **On** (Settings > Privacy & security >
+Windows Security > App & browser control) and confirm Neight opens. A locally
+registered or self-signed package proves nothing: only the Store signature is
+trusted. `build_store.ps1` also launches the folder build once from a temporary
+copy, which catches a crash at start but cannot pass on a Smart App Control PC.

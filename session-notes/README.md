@@ -27,4 +27,5 @@ file, and by these instead for anything current:
 
 | Date | Session |
 |---|---|
-| 2026-12-14 | [Final handover: 2026.089 live on the Mac App Store, history rewritten, Windows build steps](2026-12-14-final-handover.md) |
+| 2026-12-17 | [The Store build would not start under Smart App Control; onedir fix](2026-12-17-store-build-smart-app-control.md) |
+| 2026-12-14 | [Windows 2026.089 published; what is left to do on the Mac](2026-12-14-windows-published-mac-next.md) |

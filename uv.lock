@@ -70,7 +70,7 @@ wheels = [
 
 [[package]]
 name = "neight"
-version = "2026.89"
+version = "2026.90"
 source = { virtual = "." }
 default-groups = []
 dependencies = [

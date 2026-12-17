@@ -249,3 +249,5 @@ make_slides.py
 localtemp/
 # Autosave log / settings.json copies pulled in here for diagnosing bugs
 local-logfiles/
+# Crash reports and screenshots pulled in from user machines for diagnosis
+errors/
