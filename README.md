@@ -47,7 +47,10 @@ it should start faster and the download is smaller.
 
 #### For developers — unsigned builds
 
-> These builds are published by hand from a developer machine. They are
+> The Windows build is made on GitHub, by the
+> [Windows direct download](.github/workflows/windows-direct.yml) workflow; the
+> macOS one is built on a developer's Mac. Both are published by hand, not on
+> every change. They are
 > **unsigned**: Windows shows a SmartScreen prompt and macOS refuses to open
 > them without the extra step described below. They receive no review and can
 > be ahead of or behind the Store versions, so treat them as development builds

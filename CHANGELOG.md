@@ -15,6 +15,12 @@ Anything untagged is cross-platform.
 Windows 11 PC with Smart App Control on, it opens and reports 2026.090
 (confirmed 2026-12-21).
 
+**Direct download published 2026-12-21** **[Windows]**, now built on GitHub by
+the *Windows direct download* workflow instead of on a developer's PC: Smart
+App Control there blocks the unsigned Python the build runs on. It is started by
+hand and replaces the download only after the built exe has opened its window.
+The Mac direct download is unchanged at 2026.089.
+
 ### What went wrong
 
 The Microsoft Store build of 2026.089 shipped as a **single exe**. Such an exe

@@ -127,7 +127,7 @@ runtime dependencies.
   2026.089 shipped as a onefile exe that unpacks its DLLs into `%TEMP%` at every
   launch; Microsoft signs only what is in the package, so Smart App Control
   blocked those files and the app would not start (`DLL load failed while
-  importing unicodedata`). CI cannot run Windows, so this guards the rules that
+  importing unicodedata`). These checks run on Linux only, so this guards the rules that
   prevent it: the spec defaults to onedir with UPX off, `build_msix.ps1` stages
   the whole folder and runs `packaging/check_package_layout.py`, and that
   checker rejects a onefile launcher, a missing `_internal`, and any bundled DLL

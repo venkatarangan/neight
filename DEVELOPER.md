@@ -144,9 +144,19 @@ Both build scripts can force-push the artifact they just produced to the
 `README.md` link to — but only when asked:
 
 ```bash
-./buildme_mac_app.sh --publish       # macOS
-buildme.bat --publish                 # Windows
+./buildme_mac_app.sh --publish                        # macOS, on a Mac
+gh workflow run windows-direct.yml -f publish=true    # Windows, on GitHub
 ```
+
+**The Windows download is built on GitHub** (since 2026.090), by
+[`windows-direct.yml`](.github/workflows/windows-direct.yml). It can also be
+started from the repository's **Actions** tab: *Windows direct download*, **Run
+workflow**, tick *publish*. It builds the version committed on the branch you
+run it from (no bump, so push first), runs the same `buildme.bat`, opens the
+built exe once and, only from `main` with *publish* ticked, replaces
+`Neight.exe` on `dist-latest`, leaving the Mac zip alone. Without the tick the
+exe is just an artifact on the run. `buildme.bat --publish` still works on a PC
+that can run the build.
 
 Without the flag the build is a local artifact in `dist/` and the public
 download is untouched. The script says which of the two happened, in those
@@ -173,8 +183,9 @@ technical tester.
 
 ### Check your Git identity first
 
-The publish step makes a commit on `dist-latest`, in a temporary clone, so it
-takes your **global** Git identity, and that address is public once pushed.
+This applies to a publish from your own machine; the GitHub workflow commits as
+`github-actions[bot]`. A local publish step makes a commit on `dist-latest`, in a
+temporary clone, so it takes your **global** Git identity, and that address is public once pushed.
 Each machine has its own, and on Windows `git.exe` and WSL's `git` have
 separate ones. Check the one the build will use:
 
@@ -215,6 +226,12 @@ Building the `.exe`, the Microsoft Store package, and Explorer's file
 associations — the Windows-specific counterpart to [macOS](#macos) below.
 
 ### Building the app
+
+**The direct download is built on GitHub**; see
+[Publishing is opt-in](#publishing-is-opt-in). What follows is for building on a
+Windows PC, which the Microsoft Store package still needs. That PC must have
+**Smart App Control off**: with it on, Windows blocks the unsigned Python that
+uv installs (`python.exe - Bad Image`, `0xc0e90002`).
 
 **For the Microsoft Store, one command does everything** — checks the tools,
 builds, launch-tests and packages `dist\Neight.msix`:
@@ -311,8 +328,8 @@ see [Publishing a build](#publishing-a-build) — and the script points at
 
 ### The two channels
 
-**Direct download** — `Neight.exe` on `dist-latest`, unsigned, always the
-newest build:
+**Direct download** — `Neight.exe` on `dist-latest`, unsigned, built on GitHub,
+the newest published build:
 `https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight.exe`.
 It triggers a SmartScreen warning, since it isn't signed by a certificate
 with an established reputation.
@@ -703,15 +720,16 @@ https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight-m
 https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight.exe
 ```
 
-Both `buildme_mac_app.sh` and `buildme.bat` publish to it when run with
-`--publish`, as the last step of a successful build. Each
+The Mac artifact is published by `buildme_mac_app.sh --publish` and the Windows
+one by the [`windows-direct.yml`](.github/workflows/windows-direct.yml) workflow
+(or `buildme.bat --publish`), in each case only after a successful build. Each
 publish **amends** the branch's one existing commit and force-pushes, rather
 than adding a new commit on top, so the branch is always exactly one commit
 holding only the current binaries. Without that, it would slowly turn into
 the same kind of binary graveyard `main` used to be, just one branch over. The
 macOS and Windows steps each touch only their own file, so either script can
-run independently — on its own machine, at its own time — without clobbering
-whatever the other has already published. Both run inside a throwaway
+run independently — at its own time — without clobbering whatever the other has
+already published. The local scripts run inside a throwaway
 temporary clone, so the real working tree (checked out on `main`) is never
 touched, and a publish failure — no network, no `origin` remote — is reported
 but does not fail the build; the app is already built (and, on macOS, signed)
@@ -842,6 +860,8 @@ pyproject.toml         — dependencies, declared as bounds, in four groups
 uv.lock                — the exact resolved versions, committed; this is what
                          a build actually links against
 buildme.bat            — Windows build script
+.github/workflows/     — checks.yml (tests on every push) and windows-direct.yml
+                         (builds and publishes the Windows download, by hand)
 buildme_mac_app.sh     — macOS build script
 build_msix.ps1         — packages the dist\Neight\ folder as a Microsoft Store MSIX
                          (see "Microsoft Store (MSIX) Packaging" above)
