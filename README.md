@@ -48,7 +48,7 @@ it should start faster and the download is smaller.
 #### For developers — unsigned builds
 
 > The Windows build is made on GitHub, by the
-> [Windows direct download](.github/workflows/windows-direct.yml) workflow; the
+> [Windows build](.github/workflows/windows-build.yml) workflow; the
 > macOS one is built on a developer's Mac. Both are published by hand, not on
 > every change. They are
 > **unsigned**: Windows shows a SmartScreen prompt and macOS refuses to open

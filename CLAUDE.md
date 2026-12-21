@@ -79,11 +79,12 @@ speedup.
   with `--publish` republishes by amending its single commit and force-pushing.
   It is what the website and `README.md` link to. Both artifacts there are
   unsigned.
-- **The Windows direct download is built on GitHub**, not locally:
-  `gh workflow run windows-direct.yml -f publish=true` (manual, builds the
-  committed version). The owner's Windows PC has Smart App Control on, which
-  blocks the unsigned Python a local build needs. The Store package is still
-  built with `build_store.ps1` on a Windows PC without it.
+- **Windows builds are made on GitHub**, not locally:
+  `gh workflow run windows-build.yml` (manual, builds the committed version)
+  produces the Store `.msix` as a run artifact, and with `-f publish=true` also
+  replaces the direct download. The owner's Windows PC has Smart App Control on,
+  which blocks the unsigned Python a local build needs. `build_store.ps1` still
+  works on a Windows PC without it.
 - **There are no GitHub Releases.** They were deleted once the stores took over;
   the version tags were kept. Do not reintroduce a release step — the two
   channels above are the whole distribution story, and `release_macos.sh` /

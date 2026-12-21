@@ -145,17 +145,18 @@ Both build scripts can force-push the artifact they just produced to the
 
 ```bash
 ./buildme_mac_app.sh --publish                        # macOS, on a Mac
-gh workflow run windows-direct.yml -f publish=true    # Windows, on GitHub
+gh workflow run windows-build.yml -f publish=true     # Windows, on GitHub
 ```
 
 **The Windows download is built on GitHub** (since 2026.090), by
-[`windows-direct.yml`](.github/workflows/windows-direct.yml). It can also be
-started from the repository's **Actions** tab: *Windows direct download*, **Run
+[`windows-build.yml`](.github/workflows/windows-build.yml). It can also be
+started from the repository's **Actions** tab: *Windows build*, **Run
 workflow**, tick *publish*. It builds the version committed on the branch you
 run it from (no bump, so push first), runs the same `buildme.bat`, opens the
 built exe once and, only from `main` with *publish* ticked, replaces
 `Neight.exe` on `dist-latest`, leaving the Mac zip alone. Without the tick the
-exe is just an artifact on the run. `buildme.bat --publish` still works on a PC
+exe is just an artifact on the run. Every run also packages the Store `.msix`;
+see [Submitting to the Microsoft Store](#submitting-to-the-microsoft-store). `buildme.bat --publish` still works on a PC
 that can run the build.
 
 Without the flag the build is a local artifact in `dist/` and the public
@@ -227,13 +228,14 @@ associations — the Windows-specific counterpart to [macOS](#macos) below.
 
 ### Building the app
 
-**The direct download is built on GitHub**; see
-[Publishing is opt-in](#publishing-is-opt-in). What follows is for building on a
-Windows PC, which the Microsoft Store package still needs. That PC must have
+**Both Windows builds are made on GitHub**: for the Store package see
+[Submitting to the Microsoft Store](#submitting-to-the-microsoft-store), for the
+direct download [Publishing is opt-in](#publishing-is-opt-in). What follows is
+for building on a Windows PC instead. That PC must have
 **Smart App Control off**: with it on, Windows blocks the unsigned Python that
 uv installs (`python.exe - Bad Image`, `0xc0e90002`).
 
-**For the Microsoft Store, one command does everything** — checks the tools,
+**For the Microsoft Store, one local command does everything** — checks the tools,
 builds, launch-tests and packages `dist\Neight.msix`:
 
 ```powershell
@@ -407,11 +409,52 @@ commit these**) and prints the `Import-Certificate` / `Add-AppxPackage`
 commands to trust and install it. Local testing only; never uploaded, and has
 no bearing on Store submission.
 
-**Submitting:** Partner Center → your app → **Packages** → upload
-`dist\Neight.msix` directly. Partner Center signs it with the Store's own
-certificate on publish, so the local test certificate above isn't required.
-Store listing content (description, screenshots, age rating) is filled in
-separately in Partner Center.
+#### Submitting to the Microsoft Store
+
+The package is built on GitHub, so no Windows build tools are needed.
+
+**1. Give it a new version.** Partner Center rejects a version it already has.
+Bump, re-lock (the lock file records the project version, and the build refuses
+a stale one), commit and push:
+
+```bash
+python3 increment_version.py
+uv lock                      # no --upgrade
+git commit -am "Bump version for a Store release" && git push
+```
+
+Add the `CHANGELOG.md` entry in the same push.
+
+**2. Build it.** On github.com open the repository, then **Actions** → **Windows
+build** → **Run workflow** (branch `main`) → **Run workflow**. Leave *publish*
+unticked unless the direct download should be replaced too. It takes a few
+minutes. The same from a terminal: `gh workflow run windows-build.yml`.
+
+**3. Download it.** Signed in to GitHub, open the finished run (green tick) and,
+under **Artifacts** at the bottom of the page, click
+**Neight-store-msix-<version>**. It arrives as a zip; extract `Neight.msix`
+from it. From a terminal instead:
+
+```bash
+gh run list --workflow windows-build.yml --limit 1          # note the run ID
+gh run download <run-id> -n Neight-store-msix-<version> -D <folder>
+```
+
+GitHub deletes run artifacts after 90 days at most; run it again if it is gone.
+
+**4. Submit it.** At
+[partner.microsoft.com/dashboard](https://partner.microsoft.com/dashboard):
+**Apps and games** → **Neight** → start a new update (submission) →
+**Packages**: upload `Neight.msix` → **Store listings**: fill in *What's new in
+this version* → **Submit for certification**. Partner Center signs the package
+on publish; do not sign it yourself. Screenshots, description and age rating
+carry over from the previous submission.
+
+**5. Check it on a Smart App Control PC.** Safest is to send it to a *package
+flight* first (a test group holding your own Microsoft account), install from
+the Store on a PC with Smart App Control on, confirm it opens and **Help →
+About** shows the new version, then submit publicly. The downloaded `.msix` is
+unsigned, so it cannot be installed directly for this test.
 
 ### File associations
 
@@ -721,7 +764,7 @@ https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight.e
 ```
 
 The Mac artifact is published by `buildme_mac_app.sh --publish` and the Windows
-one by the [`windows-direct.yml`](.github/workflows/windows-direct.yml) workflow
+one by the [`windows-build.yml`](.github/workflows/windows-build.yml) workflow
 (or `buildme.bat --publish`), in each case only after a successful build. Each
 publish **amends** the branch's one existing commit and force-pushes, rather
 than adding a new commit on top, so the branch is always exactly one commit
@@ -860,7 +903,7 @@ pyproject.toml         — dependencies, declared as bounds, in four groups
 uv.lock                — the exact resolved versions, committed; this is what
                          a build actually links against
 buildme.bat            — Windows build script
-.github/workflows/     — checks.yml (tests on every push) and windows-direct.yml
+.github/workflows/     — checks.yml (tests on every push) and windows-build.yml
                          (builds and publishes the Windows download, by hand)
 buildme_mac_app.sh     — macOS build script
 build_msix.ps1         — packages the dist\Neight\ folder as a Microsoft Store MSIX
