@@ -1,0 +1,135 @@
+name: Windows direct download
+
+# Builds the unsigned Neight.exe and, when asked, puts it on dist-latest, which
+# is what the website and README link to.  Built here rather than on a developer
+# machine: Smart App Control blocks the unsigned Python the build runs on.
+#
+# Manual only, and publishing is opt-in, as with the build scripts.  It builds
+# the VERSION already committed and never bumps it.  The Microsoft Store package
+# is not built here (see build_store.ps1).
+#
+#   gh workflow run windows-direct.yml                    # build only
+#   gh workflow run windows-direct.yml -f publish=true    # build and publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Replace the public Windows download on dist-latest
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-direct
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and launch-test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      # The interpreter local builds use.  Without these uv may settle for
+      # whatever older Python the runner image already has on PATH.
+      UV_PYTHON: "3.14"
+      UV_PYTHON_PREFERENCE: only-managed
+      NEIGHT_NO_PAUSE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Read the version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path neight.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Install the locked build environment
+        run: uv sync --locked --group build
+
+      # The same script a local build runs, so there is one recipe.
+      - name: Build
+        shell: cmd
+        run: uv run --no-sync cmd /c "buildme.bat --no-bump"
+
+      - name: Launch test
+        shell: pwsh
+        run: |
+          # From a copy, with its own settings.json beside it, so nothing is
+          # written next to the artifact that gets uploaded.
+          $copy = Join-Path $env:RUNNER_TEMP "smoke"
+          New-Item -ItemType Directory $copy | Out-Null
+          Copy-Item dist\Neight.exe $copy
+          Set-Content -Path (Join-Path $copy "settings.json") -Value "{}" -Encoding ascii
+          Start-Process (Join-Path $copy "Neight.exe")
+          $ok = $false
+          $seen = ""
+          for ($i = 0; $i -lt 120; $i++) {
+              Start-Sleep -Milliseconds 500
+              # A onefile exe is two processes; the window belongs to the child.
+              $procs = @(Get-Process Neight -ErrorAction SilentlyContinue)
+              if ($procs.Count -eq 0) { $seen = "the process exited"; break }
+              $title = $procs.MainWindowTitle | Where-Object { $_ } | Select-Object -First 1
+              if ($title) {
+                  $seen = $title
+                  if ($title -match ' - Neight' -and $title -notmatch 'Bad Image|Unhandled|Error') { $ok = $true }
+                  break
+              }
+          }
+          Get-Process Neight -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $ok) { Write-Host "::error::Neight did not open a window ($seen)"; exit 1 }
+          Write-Host "Window '$seen' opened"
+
+      - name: Summarise
+        shell: pwsh
+        run: |
+          $f = Get-Item dist\Neight.exe
+          $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
+          "Neight ${{ steps.version.outputs.version }}, $($f.Length) bytes, SHA-256 ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Neight-windows-unsigned
+          path: dist/Neight.exe
+          if-no-files-found: error
+
+  publish:
+    name: Publish to dist-latest
+    needs: build
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dist-latest
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Neight-windows-unsigned
+          path: ${{ runner.temp }}/built
+
+      # dist-latest stays a single commit that is amended, so old binaries do not
+      # pile up, and only Neight.exe is touched: the Mac zip beside it is kept.
+      # --force-with-lease refuses if a Mac publish landed since the checkout.
+      - name: Replace Neight.exe
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          cp "$RUNNER_TEMP/built/Neight.exe" dist/Neight.exe
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/Neight.exe
+          git commit --amend --no-edit
+          git push --force-with-lease origin HEAD:dist-latest
+          echo "Published Neight.exe $VERSION to dist-latest" >> "$GITHUB_STEP_SUMMARY"
