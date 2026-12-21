@@ -68,6 +68,9 @@ speedup.
 - **Stable installs go through the stores** — both are live: Microsoft Store and
   Mac App Store (`id6800348235`, published under Muthu Nedumaran's account).
   These are the *only* stable channels.
+- **The live Microsoft Store build is current.** 2026.090, confirmed on Windows
+  11 with Smart App Control on (2026-12-21). The Mac stays on 2026.089 on
+  purpose: 2026.090 was a Windows-only release.
 - **The live Mac App Store build is current.** 2026.089 (App Store version
   1.0.3) has been live since 2026-12-13. Do not describe the Store build as
   broken or as unable to open/save files; that was true only of builds before

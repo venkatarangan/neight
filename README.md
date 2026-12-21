@@ -36,12 +36,11 @@ and iCloud Drive now works reliably, and **Settings → Writing Folders** lets y
 grant a folder once so every file in it can always be saved. Windows gets a fix
 for an occasional save failure.
 
-**New in 2026.090 (Windows):** fixes the Microsoft Store version of 2026.089 not
-opening on PCs with Smart App Control turned on. That build was packaged as one
-self-unpacking exe whose files Windows could not verify; it is now a folder of
-files inside the signed package. As a side effect it should start faster and
-the download is smaller. It reaches the Store once certified; until then 2026.089 from the
-Store will not open on such a PC.
+**New in 2026.090 (Windows), now on the Microsoft Store:** fixes the Store
+version of 2026.089 not opening on PCs with Smart App Control turned on. That
+build was packaged as one self-unpacking exe whose files Windows could not
+verify; it is now a folder of files inside the signed package. As a side effect
+it should start faster and the download is smaller.
 
 - **macOS:** [Get Neight from the Mac App Store](https://apps.apple.com/app/neight/id6800348235?mt=12) — signed, sandboxed, and updated by the App Store. No Gatekeeper prompt.
 - **Windows:** [Get Neight from the Microsoft Store](https://apps.microsoft.com/detail/9pj70ndp41lv) — no SmartScreen prompt, because Microsoft re-signs every Store package.
@@ -80,8 +79,9 @@ If the Store version of **2026.089** shows *DLL load failed while importing
 unicodedata: An Application Control policy has blocked this file* or *Part of
 this app has been blocked*, your PC has **Smart App Control** on (Settings →
 Privacy & security → Windows Security → App & browser control). That version was
-packaged in a way Smart App Control rejects. **2026.090 fixes it**: update from
-the Store when it appears. The unsigned `Neight.exe` download is blocked on such
+packaged in a way Smart App Control rejects. **2026.090 fixes it**: update
+Neight from the Microsoft Store (**Help → Debug Info** then shows 2026.090).
+The unsigned `Neight.exe` download is blocked on such
 a PC by design; use the Store version.
 
 ### Install on macOS
@@ -325,7 +325,8 @@ Neight is a personal project, vibe-coded with AI assistance and brewed at [venka
 ## Changelog
 
 [CHANGELOG.md](CHANGELOG.md) records what changed in each build, tagged by
-platform. The most recent entry, 2026.089, covers the fix for saves refused in
+platform. The most recent entry, 2026.090, covers the Microsoft Store fix for
+PCs with Smart App Control on; 2026.089 covers the fix for saves refused in
 cloud-synced folders, the retry queue and Writing Folders.
 
 ---

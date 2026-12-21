@@ -7,7 +7,8 @@ impossible to reason about from the source for so long, and this file exists to
 close the gap.
 
 **Neight is live and current on the Mac App Store**: [`id6800348235`](https://apps.apple.com/app/neight/id6800348235?mt=12), published under
-Muthu Nedumaran's account. **2026.086**, signed and live as of 2026-08-24, is
+Muthu Nedumaran's account. The live build is **2026.089** (since 2026-12-13).
+**2026.086**, signed and live as of 2026-08-24, was
 the first build carrying the complete sandboxed file I/O fix: reads and writes
 now route through Qt (see the 2026-08-23 session notes), fixing both the
 file-open failure that 2026.083/2026.084's bookmark-based attempt never solved,
@@ -25,12 +26,9 @@ changes it. That is an open question, not a settled fact.
 > file access; only ad-hoc signatures are denied at the panel. The diagnostic
 > mode (`NEIGHT_SANDBOX_DIAG=1`) is in every build, off by default.
 
-> **Handing a build over?** Send
-> [`HANDOVER-MAC-APP-STORE.md`](HANDOVER-MAC-APP-STORE.md) and
-> [`Neight.entitlements`](Neight.entitlements) with it. That document is the
-> self-contained version of this one, written for someone who does not have the
-> repository, and it carries the current version's artifact hash. This file is
-> the internal reference behind it — keep them in step.
+> **Handing a build over?** Send this file and
+> [`Neight.entitlements`](Neight.entitlements) with it, plus a short note giving
+> the version and the artifact SHA-256 (see `DEVELOPER.md`).
 
 ## What this repository provides
 

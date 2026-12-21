@@ -253,7 +253,8 @@ so it passes every ordinary test. The rule is enforced three times:
 reads every bundled DLL's import table and fails if one needs a library that is
 neither in the folder nor in System32, which is how an over-trimmed bundle would
 show itself. Smart App Control is a Windows setting, so the last proof is manual:
-install a Partner Center *package flight* on a PC with it on.
+install a Partner Center *package flight* on a PC with it on. (2026.090 was
+checked on the public Store release instead, 2026-12-21.)
 
 The spec also leaves out Qt parts a text editor never loads (Qt Quick/Qml, the
 on-screen keyboard, software OpenGL, Qt PDF, translations — about half the
@@ -516,6 +517,10 @@ signer's machine, not here; this repository only produces the unsigned bundle.
 > macOS 15 or later) has been live since 2026-12-13. It carries the rewritten
 > save path: retries, Neight's own bookmarks and Writing Folders.
 
+**Microsoft Store** — the live build is **2026.090**, confirmed to open on
+Windows 11 with Smart App Control on (2026-12-21). It was a Windows-only
+release, so the Mac stays on 2026.089.
+
 ### Signing for the Mac App Store
 
 [`packaging/Neight.entitlements`](packaging/Neight.entitlements) is the source
@@ -535,33 +540,29 @@ and a double hyphen inside an XML comment breaks `codesign` with only
 `AMFIUnserializeXML: syntax error near line N` — hence the `plutil` and
 `xmllint` checks at the top of the build script.
 
-To hand a build over, assemble one zip — **refreshing the artifact SHA-256 in
-the handover first**, because the build script produces a new artifact every
-run and a stale hash is worse than none:
+To hand a build over, write a short note for this release in
+`dist/signer-handover/`: the version, the artifact SHA-256, what changed, and
+what only a signed build can show. Take the hash **after** the last build,
+because every run produces a new artifact and a stale hash is worse than none.
+Then assemble one zip:
 
 ```bash
-shasum -a 256 dist/Neight-mac-arm64-unsigned.app.zip   # paste into the handover
+mkdir -p dist/signer-handover          # your note goes in here
+shasum -a 256 dist/Neight-mac-arm64-unsigned.app.zip   # paste into the note
 
 V="$(grep -m1 '^VERSION' neight.py | cut -d'"' -f2)"
-rm -rf dist/signer-handover && mkdir -p dist/signer-handover
 cp dist/Neight-mac-arm64-unsigned.app.zip \
-   packaging/SIGNER-README-FIRST.md \
-   packaging/HANDOVER-MAC-APP-STORE.md \
-   packaging/SIGNER-VERIFY-${V}.md \
+   packaging/MAC-APP-STORE-SIGNING.md \
    packaging/Neight.entitlements  dist/signer-handover/
 (cd dist/signer-handover && zip -q -X -r "../Neight-${V}-for-signing.zip" .)
 ```
 
-`SIGNER-README-FIRST.md` is the orientation page: it names the read order and
-the six steps, so whoever — or whatever — does the signing is not reading a
-release narrative to find out which file to pass to `codesign`. The
-`SIGNER-VERIFY-<version>.md` is written per release and says what only a signed
-build can show; write a new one rather than editing the last.
-
 `Neight-*-for-signing.zip` and `dist/signer-handover/` are both in
-`.gitignore`. Everything in the zip is either committed (the three documents,
-the entitlements) or reproducible (the build), so the zip itself is never worth
-keeping.
+`.gitignore`; per-release notes are not committed. The 2026.089 set was removed
+once that release went live and makes a good model:
+`git show 9e9c735:packaging/HANDOVER-MAC-APP-STORE.md` (also
+`SIGNER-README-FIRST.md` and `SIGNER-VERIFY-2026.089.md`, which explains the
+auto-save log's `route=` values).
 
 Confirm what a signed bundle actually carries with
 `codesign -d --entitlements :- /Applications/Neight.app`.
@@ -855,11 +856,8 @@ packaging/             — the PyInstaller specs the build scripts use:
                          overwrites a spec instead of using one.
                          Also: Neight.entitlements (the Mac App Store sandbox
                          entitlements, applied by the signer, not by this repo's
-                         build), MAC-APP-STORE-SIGNING.md and
-                         HANDOVER-MAC-APP-STORE.md and SIGNER-README-FIRST.md
-                         plus a per-release SIGNER-VERIFY-<version>.md (the
-                         three documents sent to the signer with a build); plus
-                         AppxManifest.xml.template, msix_identity.json
+                         build), MAC-APP-STORE-SIGNING.md (sent to the signer
+                         with a build); plus AppxManifest.xml.template, msix_identity.json
                          msix_assets/ for the MSIX package above, and
                          store-art/ (Partner Center poster and box art;
                          dark is the submitted one, light is a backup).

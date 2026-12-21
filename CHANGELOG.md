@@ -11,6 +11,10 @@ Anything untagged is cross-platform.
 
 **[Windows]** A Windows-only release; the Mac stays on 2026.089.
 
+**Live on the Microsoft Store** **[Windows]**. Installed from the Store on a
+Windows 11 PC with Smart App Control on, it opens and reports 2026.090
+(confirmed 2026-12-21).
+
 ### What went wrong
 
 The Microsoft Store build of 2026.089 shipped as a **single exe**. Such an exe
@@ -33,8 +37,7 @@ are not involved.
   It is a folder instead of a single exe: every file is inside the signed
   package and nothing is unpacked at run time. The build scripts now refuse to
   package anything else, and an automated check fails if that is ever undone. No
-  action is needed on your side except updating when 2026.090 appears in the
-  Store.
+  action is needed on your side except updating from the Store.
 - **The unsigned direct download still cannot run under Smart App Control.**
   **[Windows]** It is not Store-signed, so Windows blocks it outright, with no
   *Run anyway*. Use the Store version on such a PC.

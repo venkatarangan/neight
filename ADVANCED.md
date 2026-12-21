@@ -405,8 +405,8 @@ Documents folder, and can navigate anywhere from there as normal.
 **The direct download, Windows and Linux are unaffected.** None of them is
 sandboxed, and all of them keep using `~/Documents/Neight/`.
 
-> The version live on the Mac App Store today predates this and cannot open or
-> save files at all. Everything in this section applies from 2026.086 onward.
+Everything in this section applies to the Mac App Store version from 2026.086
+onward.
 
 ### Accessing settings files
 
