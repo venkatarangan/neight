@@ -118,7 +118,7 @@
      This rule used to spare a .nav-cta "Download" button instead, which was
      the sole thing left in the bar on a phone; the button is gone. */
   @media (max-width: 720px) {
-    .nav-links a:not(.nav-star) { display: none; }
+    .nav-links a:not(.nav-star):not(.nav-demo) { display: none; }
   }
 
   /* ---------- hero ---------- */
@@ -470,6 +470,60 @@
     .menu-table tbody th { margin-bottom: 6px; font-size: 21px; }
   }
 
+  /* ---------- demo video (click-to-load, so YouTube is not contacted until play) ---------- */
+  .video-section { background: var(--bg-soft); }
+  .video-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: clamp(28px, 5vw, 56px); align-items: center; }
+  @media (max-width: 900px) { .video-grid { grid-template-columns: 1fr; } }
+  .video-frame {
+    position: relative; aspect-ratio: 16 / 9; width: 100%;
+    border-radius: var(--r-lg); overflow: hidden;
+    background: var(--bg-deep);
+    box-shadow: 0 20px 60px -30px rgba(14,77,51,.45), 0 2px 8px -2px rgba(14,77,51,.12);
+  }
+  .video-frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+  .video-poster {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+    padding: 20px; text-align: center; cursor: pointer; border: 0; color: white;
+    background: radial-gradient(120% 120% at 20% 0%, var(--green-1) 0%, var(--green-2) 60%, var(--green-ink) 100%);
+    font: inherit; text-decoration: none;
+  }
+  .video-play {
+    width: clamp(64px, 12vw, 88px); height: clamp(64px, 12vw, 88px); border-radius: 50%;
+    background: white; color: var(--green-2);
+    display: flex; align-items: center; justify-content: center;
+    transition: transform .15s ease;
+  }
+  .video-play svg { width: 38%; height: 38%; margin-left: 6%; }
+  .video-poster:hover .video-play, .video-poster:focus-visible .video-play { transform: scale(1.07); }
+  .video-poster-title { font-family: var(--serif); font-weight: 600; font-size: clamp(20px, 3vw, 28px); letter-spacing: -0.02em; }
+  .video-poster-note { font-family: var(--mono); font-size: 11.5px; letter-spacing: .08em; opacity: .7; }
+  .video-copy p { font-size: clamp(16px, 1.4vw, 18px); color: var(--ink); line-height: 1.6; margin: 0 0 16px; }
+  .video-copy .pill-row { margin-top: 20px; }
+  .video-copy .pill { background: white; }
+
+  /* ---------- what users say ---------- */
+  .voices-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  @media (max-width: 900px) { .voices-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 620px) { .voices-grid { grid-template-columns: 1fr; gap: 14px; } }
+  .voice {
+    margin: 0; padding: clamp(24px, 3vw, 32px);
+    border-radius: var(--r-lg);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 22px;
+    background: var(--bg-soft); color: var(--green-ink);
+    border: 1px solid var(--hairline);
+  }
+  .voice:nth-child(even) {
+    background: var(--bg-deep); color: white;
+    border-color: var(--bg-deep);
+  }
+  .voice blockquote { margin: 0; font-family: var(--serif); font-size: clamp(18px, 1.7vw, 21px); line-height: 1.5; letter-spacing: -0.01em; }
+  .voice blockquote[lang="ta"] { line-height: 1.7; }
+  .voice figcaption { font-family: var(--mono); font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--green-1); }
+  .voice:nth-child(even) figcaption { color: color-mix(in srgb, var(--green-1) 40%, white); }
+  .voice figcaption::before { content: "— "; }
+  .voices-foot { margin-top: 24px; font-size: 14px; color: var(--ink-mute); }
+
   /* ---------- name section / dark panel ---------- */
   .panel-dark {
     background: var(--bg-deep);
@@ -820,6 +874,7 @@
       <span class="brand-text">Neight <em class="tamil">சொல்வெளி</em></span>
     </a>
     <div class="nav-links">
+      <a class="nav-demo" href="#demo">Watch demo</a>
       <a href="#install">Direct Download</a>
       <a href="#features">Features</a>
       <a href="#why">Why</a>
@@ -898,6 +953,53 @@
   </div>
 </section>
 
+<!-- ============ DEMO VIDEO ============ -->
+<section class="video-section" id="demo">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">Watch the demo</div>
+      <h2 class="sec-title">See Neight <em>in a few minutes.</em></h2>
+    </div>
+    <div class="video-grid">
+      <div class="video-frame" id="demo-frame">
+        <a class="video-poster" id="demo-poster" href="https://youtu.be/xLs1k6Vncpc" target="_blank" rel="noopener" aria-label="Play the Neight demo video">
+          <span class="video-play"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4l14 8-14 8z"/></svg></span>
+          <span class="video-poster-title">What is Neight, and how it works</span>
+          <span class="video-poster-note">// loads from YouTube when you press play</span>
+        </a>
+      </div>
+      <div class="video-copy">
+        <p>A walk through Neight (said &ldquo;N-Eight&rdquo;), a small, calm text editor for people who write in Tamil and English, on Windows and macOS. It was built after running into Tamil display and editing problems, with other editors feeling too heavy or too cluttered.</p>
+        <p>Neight is free and open source (MIT licence), uses no AI models and sends no telemetry. It is for desktop computers only; there is no mobile version.</p>
+        <div class="pill-row">
+          <span class="pill">Tamil &harr; English with a double-tap of Ctrl</span>
+          <span class="pill">Markdown preview &amp; PDF export</span>
+          <span class="pill">Find &amp; replace</span>
+          <span class="pill">Word look-up &amp; word index</span>
+          <span class="pill">Fonts, line spacing &amp; margins</span>
+          <span class="pill">Auto-save &amp; recovery copies</span>
+          <span class="pill">Writer &amp; Techie modes</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+<script>
+  // Swap the poster for the player only on click, so the page contacts YouTube
+  // (and its cookies) only for people who ask to watch. Without JS the poster
+  // is a plain link to the video.
+  document.getElementById('demo-poster').addEventListener('click', function (e) {
+    e.preventDefault();
+    var f = document.createElement('iframe');
+    f.src = 'https://www.youtube-nocookie.com/embed/xLs1k6Vncpc?autoplay=1&rel=0';
+    f.title = 'Neight demo video';
+    f.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
+    f.setAttribute('allowfullscreen', '');
+    f.referrerPolicy = 'strict-origin-when-cross-origin';
+    document.getElementById('demo-frame').replaceChildren(f);
+  });
+</script>
+
 <!-- ============ ABOUT ============ -->
 <section id="about">
   <div class="wrap">
@@ -943,97 +1045,40 @@
   </div>
 </section>
 
-<!-- ============ NAME ============ -->
-<section class="panel-dark" id="name">
+<!-- ============ WHAT USERS SAY ============ -->
+<section id="voices">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-kicker">How it got its name</div>
-      <h2 class="sec-title">Neight is just <em>N&middot;8.</em></h2>
-      <p class="sec-sub">It started life as a slightly clunky working title and shed letters until it sounded right.</p>
+      <div class="sec-kicker">What people say</div>
+      <h2 class="sec-title">From people <em>who write with it.</em></h2>
     </div>
-
-    <div class="name-grid">
-      <div>
-        <div class="formula">
-          <b>NotepadEnhanced</b> <span class="arrow">→</span> <b>NotepadE</b> <span class="arrow">→</span> <b>N8</b> <span class="arrow">→</span> <b>Neight.</b>
-        </div>
-        <p style="margin-top: 28px; font-size: 17px; color: rgba(255,255,255,.8); line-height: 1.6;">
-          The Tamil name is <b class="tamil" style="color:white;">சொல்வெளி</b> &mdash; <i>solveḷi</i> &mdash; from <span class="tamil" style="color:white;">சொல்</span> (word) + <span class="tamil" style="color:white;">வெளி</span> (open space, field, expanse). It&rsquo;s the name of the writer&rsquo;s mode inside the app, and the spirit of the whole thing.
-        </p>
-      </div>
-
-      <div class="pronounce">
-        <h4>// How to pronounce it</h4>
-        <div class="pronounce-word">Neight</div>
-        <div class="pronounce-ipa">/neɪt/ &mdash; rhymes with <i>eight</i>.</div>
-        <p class="pronounce-eq">
-          <b>N + eight</b> &mdash; that&rsquo;s it. Say the letter N, then say the number 8. Run them together. <b>Neight</b>.
-        </p>
-      </div>
+    <div class="voices-grid">
+      <figure class="voice">
+        <blockquote lang="ta">நான் தொடர்ந்து பயன்படுத்தி வருகிறேன். நன்றாக இருக்கிறது. ஆனால் எழுத்து வழுக்கிக் கொண்டு செல்கிறது.</blockquote>
+        <figcaption>M M</figcaption>
+      </figure>
+      <figure class="voice">
+        <blockquote lang="en">I&rsquo;ve been using the Mac version ever since the launch. Seamless and distraction-free editor. I personally feel my writing has improved after using this.</blockquote>
+        <figcaption>J R</figcaption>
+      </figure>
+      <figure class="voice">
+        <blockquote lang="ta">மிகவும் மகிழ்ச்சி. அன்பின் வாழ்த்துக்கள்</blockquote>
+        <figcaption>K</figcaption>
+      </figure>
+      <figure class="voice">
+        <blockquote lang="ta">தமிழில் எழுதுவோருக்குப் பொதுவாக இருந்துவந்த நீண்டநாள் சிக்கல் தீர்ந்தது என நினைக்கிறேன்.</blockquote>
+        <figcaption>R S</figcaption>
+      </figure>
+      <figure class="voice">
+        <blockquote lang="ta">சிறப்பு. நன்றி.</blockquote>
+        <figcaption>A A</figcaption>
+      </figure>
+      <figure class="voice">
+        <blockquote lang="en">Wonderful initiative.</blockquote>
+        <figcaption>D</figcaption>
+      </figure>
     </div>
-  </div>
-</section>
-
-<!-- ============ INSTALL ============ -->
-<section id="install">
-  <div class="wrap">
-    <div class="sec-head">
-      <div class="sec-kicker">Install</div>
-      <h2 class="sec-title">Direct downloads. <em>Three minutes.</em></h2>
-      <p class="sec-sub">Straight from GitHub &mdash; pick your platform. There is no installer wizard, no account, no setup. Just an app you double-click.</p>
-      <p class="sec-sub" style="margin-top: 10px;"><b>These are unsigned developer builds</b> &mdash; the Windows one is built on GitHub, the macOS one on a developer&rsquo;s Mac. Both are published by hand, with no review step and no version history. Most people want a store build instead: <a href="https://apps.apple.com/app/neight/id6800348235?mt=12" target="_blank" rel="noopener">Mac App Store</a> or <a href="https://apps.microsoft.com/detail/9pj70ndp41lv" target="_blank" rel="noopener">Microsoft Store</a>. Those install, update and uninstall themselves, with no Gatekeeper or SmartScreen step.</p>
-    </div>
-
-    <div class="install-grid">
-      <!-- Both downloads come from the dist-latest branch, replaced each time
-           a build is published, so they are the newest published build rather
-           than a release. Stable installs go through the stores instead --
-           both are live: Microsoft Store and Mac App Store. -->
-      <article class="install-card mac" id="install-mac">
-        <div class="install-head">
-          <span class="install-glyph"></span>
-          <div>
-            <div class="install-name">macOS</div>
-            <div class="install-sub">macOS 15 Sequoia or later · Apple Silicon (arm64) · unsigned latest build</div>
-          </div>
-        </div>
-        <ol class="install-steps">
-          <li>Click the download button below &mdash; you&rsquo;ll get a zip with <code>Neight.app</code> inside.</li>
-          <li>Double-click the zip to unpack it. macOS will leave a <code>Neight.app</code> next to it.</li>
-          <li>Drag <code>Neight.app</code> into your <b>Applications</b> folder.</li>
-          <li><b>Right-click</b> (or Control-click) Neight and choose <b>Open</b>, then <b>Open</b> again in the dialog. Double-clicking will not work the first time. After that, launch it normally.</li>
-        </ol>
-        <div class="install-note">
-          <b>Why the extra step?</b> This download is <b>unsigned</b>, so macOS Gatekeeper blocks it until you open it once by right-clicking. The <a href="https://apps.apple.com/app/neight/id6800348235?mt=12" target="_blank" rel="noopener"><b>Mac App Store</b></a> version has no such step and updates itself &mdash; it is the recommended install for most people. The macOS download is <b>Apple Silicon (arm64) only</b>.
-        </div>
-        <a class="install-dl" href="https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight-mac-arm64-unsigned.app.zip" download>
-          ↓ Download Neight.app <span class="sz">arm64 · unsigned · latest build</span>
-        </a>
-      </article>
-
-      <!-- Windows -->
-      <article class="install-card win" id="install-win">
-        <div class="install-head">
-          <span class="install-glyph"></span>
-          <div>
-            <div class="install-name">Windows</div>
-            <div class="install-sub">Windows 10 or 11 · 64-bit · unsigned latest build, built on GitHub, no installer needed</div>
-          </div>
-        </div>
-        <ol class="install-steps">
-          <li>Click the download button below to get <code>Neight.exe</code>. Save it anywhere &mdash; Desktop, Documents, a USB stick &mdash; whatever you prefer.</li>
-          <li>Double-click <code>Neight.exe</code> to run it. No installer, no admin rights, no registry edits.</li>
-          <li>If Windows SmartScreen pops up, click <b>More info</b>, then <b>Run anyway</b>. This is normal for small independent apps that haven&rsquo;t been signed yet. On a PC with <b>Smart App Control</b> on there is no <i>Run anyway</i>: use the Microsoft Store version.</li>
-          <li>Optional &mdash; right-click <code>Neight.exe</code> and choose <b>Pin to taskbar</b> or <b>Create shortcut</b> to keep it handy.</li>
-        </ol>
-        <div class="install-note">
-          <b>Open With integration.</b> This direct download isn&rsquo;t registered with Windows, so Neight won&rsquo;t appear in File Explorer&rsquo;s right-click <b>Open With</b> menu. The <a href="https://apps.microsoft.com/detail/9pj70ndp41lv" target="_blank" rel="noopener">Microsoft Store</a> version registers <code>.txt</code>, <code>.md</code> and <code>.markdown</code> for you, from the 2026.081 update onward.
-        </div>
-        <a class="install-dl" href="https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight.exe" download>
-          ↓ Download Neight.exe <span class="sz">unsigned · latest build</span>
-        </a>
-      </article>
-    </div>
+    <p class="voices-foot">Unedited comments from Neight users, shown by initials.</p>
   </div>
 </section>
 
@@ -1192,32 +1237,6 @@
   </div>
 </section>
 
-<!-- ============ WHY ============ -->
-<section id="why">
-  <div class="wrap">
-    <div class="sec-head">
-      <div class="sec-kicker">Why it exists</div>
-      <h2 class="sec-title">Built by a writer, <em>for writers.</em></h2>
-    </div>
-
-    <blockquote class="why-quote">
-      Neight started because Tamil text wasn&rsquo;t rendering right in newer Windows Notepad, and the alternatives were either too heavy, too cluttered, or just not suited to quick bilingual writing.
-    </blockquote>
-
-    <div class="why-body">
-      <p>
-        The goal was simple: a small, dependable editor that feels close to Notepad, but works better for the way real writing actually happens &mdash; switching languages mid-sentence, drafting in Markdown, exporting a clean PDF, recovering when the laptop dies.
-      </p>
-      <p>
-        Neight is a personal project, <b>vibe-coded</b> with AI assistance over evenings and weekends. That means a lot of the code was scaffolded in conversation with an AI pair, then read, edited, tested, and shipped by a human. The AI never touches your text &mdash; it helped <i>build</i> the app, it doesn&rsquo;t <i>run inside</i> the app. Your text <b>never</b> leaves your device.
-      </p>
-      <p>
-        Neight is especially useful if you want a simple editor for short and medium-form writing, better support for Tamil + English workflows, or a Markdown-capable editor without a cluttered toolbar &mdash; instead of reaching for a full IDE or a word processor.
-      </p>
-    </div>
-  </div>
-</section>
-
 <!-- ============ FAQ ============ -->
 <section id="faq">
   <div class="wrap">
@@ -1267,6 +1286,126 @@
         <summary>Does Neight work with NHM Writer, Azhagi, or other Tamil input apps?</summary>
         <div class="faq-body">No. Tamil typing in Neight relies on the <b>built-in keyboard layouts</b> that ship with <b>Windows 11</b> and <b>macOS</b> &mdash; for example, <i>Tamil 99</i> or <i>Tamil Phonetic</i> on Windows, or the <i>Tamil</i> layout under macOS Keyboard Settings. Third-party Tamil input apps such as <b>NHM Writer</b> and <b>Azhagi</b> are not supported and will not work correctly inside Neight.</div>
       </details>
+    </div>
+  </div>
+</section>
+
+<!-- ============ INSTALL ============ -->
+<section id="install">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">Install</div>
+      <h2 class="sec-title">Direct downloads. <em>Three minutes.</em></h2>
+      <p class="sec-sub">Straight from GitHub &mdash; pick your platform. There is no installer wizard, no account, no setup. Just an app you double-click.</p>
+      <p class="sec-sub" style="margin-top: 10px;"><b>These are unsigned developer builds</b> &mdash; the Windows one is built on GitHub, the macOS one on a developer&rsquo;s Mac. Both are published by hand, with no review step and no version history. Most people want a store build instead: <a href="https://apps.apple.com/app/neight/id6800348235?mt=12" target="_blank" rel="noopener">Mac App Store</a> or <a href="https://apps.microsoft.com/detail/9pj70ndp41lv" target="_blank" rel="noopener">Microsoft Store</a>. Those install, update and uninstall themselves, with no Gatekeeper or SmartScreen step.</p>
+    </div>
+
+    <div class="install-grid">
+      <!-- Both downloads come from the dist-latest branch, replaced each time
+           a build is published, so they are the newest published build rather
+           than a release. Stable installs go through the stores instead --
+           both are live: Microsoft Store and Mac App Store. -->
+      <article class="install-card mac" id="install-mac">
+        <div class="install-head">
+          <span class="install-glyph"></span>
+          <div>
+            <div class="install-name">macOS</div>
+            <div class="install-sub">macOS 15 Sequoia or later · Apple Silicon (arm64) · unsigned latest build</div>
+          </div>
+        </div>
+        <ol class="install-steps">
+          <li>Click the download button below &mdash; you&rsquo;ll get a zip with <code>Neight.app</code> inside.</li>
+          <li>Double-click the zip to unpack it. macOS will leave a <code>Neight.app</code> next to it.</li>
+          <li>Drag <code>Neight.app</code> into your <b>Applications</b> folder.</li>
+          <li><b>Right-click</b> (or Control-click) Neight and choose <b>Open</b>, then <b>Open</b> again in the dialog. Double-clicking will not work the first time. After that, launch it normally.</li>
+        </ol>
+        <div class="install-note">
+          <b>Why the extra step?</b> This download is <b>unsigned</b>, so macOS Gatekeeper blocks it until you open it once by right-clicking. The <a href="https://apps.apple.com/app/neight/id6800348235?mt=12" target="_blank" rel="noopener"><b>Mac App Store</b></a> version has no such step and updates itself &mdash; it is the recommended install for most people. The macOS download is <b>Apple Silicon (arm64) only</b>.
+        </div>
+        <a class="install-dl" href="https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight-mac-arm64-unsigned.app.zip" download>
+          ↓ Download Neight.app <span class="sz">arm64 · unsigned · latest build</span>
+        </a>
+      </article>
+
+      <!-- Windows -->
+      <article class="install-card win" id="install-win">
+        <div class="install-head">
+          <span class="install-glyph"></span>
+          <div>
+            <div class="install-name">Windows</div>
+            <div class="install-sub">Windows 10 or 11 · 64-bit · unsigned latest build, built on GitHub, no installer needed</div>
+          </div>
+        </div>
+        <ol class="install-steps">
+          <li>Click the download button below to get <code>Neight.exe</code>. Save it anywhere &mdash; Desktop, Documents, a USB stick &mdash; whatever you prefer.</li>
+          <li>Double-click <code>Neight.exe</code> to run it. No installer, no admin rights, no registry edits.</li>
+          <li>If Windows SmartScreen pops up, click <b>More info</b>, then <b>Run anyway</b>. This is normal for small independent apps that haven&rsquo;t been signed yet. On a PC with <b>Smart App Control</b> on there is no <i>Run anyway</i>: use the Microsoft Store version.</li>
+          <li>Optional &mdash; right-click <code>Neight.exe</code> and choose <b>Pin to taskbar</b> or <b>Create shortcut</b> to keep it handy.</li>
+        </ol>
+        <div class="install-note">
+          <b>Open With integration.</b> This direct download isn&rsquo;t registered with Windows, so Neight won&rsquo;t appear in File Explorer&rsquo;s right-click <b>Open With</b> menu. The <a href="https://apps.microsoft.com/detail/9pj70ndp41lv" target="_blank" rel="noopener">Microsoft Store</a> version registers <code>.txt</code>, <code>.md</code> and <code>.markdown</code> for you, from the 2026.081 update onward.
+        </div>
+        <a class="install-dl" href="https://raw.githubusercontent.com/venkatarangan/neight/dist-latest/dist/Neight.exe" download>
+          ↓ Download Neight.exe <span class="sz">unsigned · latest build</span>
+        </a>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- ============ WHY ============ -->
+<section id="why">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">Why it exists</div>
+      <h2 class="sec-title">Built by a writer, <em>for writers.</em></h2>
+    </div>
+
+    <blockquote class="why-quote">
+      Neight started because Tamil text wasn&rsquo;t rendering right in newer Windows Notepad, and the alternatives were either too heavy, too cluttered, or just not suited to quick bilingual writing.
+    </blockquote>
+
+    <div class="why-body">
+      <p>
+        The goal was simple: a small, dependable editor that feels close to Notepad, but works better for the way real writing actually happens &mdash; switching languages mid-sentence, drafting in Markdown, exporting a clean PDF, recovering when the laptop dies.
+      </p>
+      <p>
+        Neight is a personal project, <b>vibe-coded</b> with AI assistance over evenings and weekends. That means a lot of the code was scaffolded in conversation with an AI pair, then read, edited, tested, and shipped by a human. The AI never touches your text &mdash; it helped <i>build</i> the app, it doesn&rsquo;t <i>run inside</i> the app. Your text <b>never</b> leaves your device.
+      </p>
+      <p>
+        Neight is especially useful if you want a simple editor for short and medium-form writing, better support for Tamil + English workflows, or a Markdown-capable editor without a cluttered toolbar &mdash; instead of reaching for a full IDE or a word processor.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ NAME ============ -->
+<section class="panel-dark" id="name">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">How it got its name</div>
+      <h2 class="sec-title">Neight is just <em>N&middot;8.</em></h2>
+      <p class="sec-sub">It started life as a slightly clunky working title and shed letters until it sounded right.</p>
+    </div>
+
+    <div class="name-grid">
+      <div>
+        <div class="formula">
+          <b>NotepadEnhanced</b> <span class="arrow">→</span> <b>NotepadE</b> <span class="arrow">→</span> <b>N8</b> <span class="arrow">→</span> <b>Neight.</b>
+        </div>
+        <p style="margin-top: 28px; font-size: 17px; color: rgba(255,255,255,.8); line-height: 1.6;">
+          The Tamil name is <b class="tamil" style="color:white;">சொல்வெளி</b> &mdash; <i>solveḷi</i> &mdash; from <span class="tamil" style="color:white;">சொல்</span> (word) + <span class="tamil" style="color:white;">வெளி</span> (open space, field, expanse). It&rsquo;s the name of the writer&rsquo;s mode inside the app, and the spirit of the whole thing.
+        </p>
+      </div>
+
+      <div class="pronounce">
+        <h4>// How to pronounce it</h4>
+        <div class="pronounce-word">Neight</div>
+        <div class="pronounce-ipa">/neɪt/ &mdash; rhymes with <i>eight</i>.</div>
+        <p class="pronounce-eq">
+          <b>N + eight</b> &mdash; that&rsquo;s it. Say the letter N, then say the number 8. Run them together. <b>Neight</b>.
+        </p>
+      </div>
     </div>
   </div>
 </section>
