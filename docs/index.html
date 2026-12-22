@@ -503,8 +503,7 @@
   .video-copy .pill { background: white; }
 
   /* ---------- what users say ---------- */
-  .voices-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
-  @media (max-width: 900px) { .voices-grid { grid-template-columns: repeat(2, 1fr); } }
+  .voices-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
   @media (max-width: 620px) { .voices-grid { grid-template-columns: 1fr; gap: 14px; } }
   .voice {
     margin: 0; padding: clamp(24px, 3vw, 32px);
@@ -513,14 +512,22 @@
     background: var(--bg-soft); color: var(--green-ink);
     border: 1px solid var(--hairline);
   }
-  .voice:nth-child(even) {
-    background: var(--bg-deep); color: white;
-    border-color: var(--bg-deep);
+  .voice.dark { background: var(--bg-deep); color: white; border-color: var(--bg-deep); }
+  .voice.dark figcaption { color: color-mix(in srgb, var(--green-1) 40%, white); }
+  @media (max-width: 620px) {
+    .voice, .voice.dark { background: var(--bg-soft); color: var(--green-ink); border-color: var(--hairline); }
+    .voice figcaption, .voice.dark figcaption { color: var(--green-1); }
+    .voice:nth-child(even) { background: var(--bg-deep); color: white; border-color: var(--bg-deep); }
+    .voice:nth-child(even) figcaption { color: color-mix(in srgb, var(--green-1) 40%, white); }
   }
+  /* the short-comments card holds several one-liners */
+  .voice-short { justify-content: center; gap: 0; }
+  .voice-short .line { margin: 0; }
+  .voice-short .line + .line { margin-top: 22px; padding-top: 22px; border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
+  .voice-short .line blockquote { margin-bottom: 8px; }
   .voice blockquote { margin: 0; font-family: var(--serif); font-size: clamp(18px, 1.7vw, 21px); line-height: 1.5; letter-spacing: -0.01em; }
   .voice blockquote[lang="ta"] { line-height: 1.7; }
   .voice figcaption { font-family: var(--mono); font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--green-1); }
-  .voice:nth-child(even) figcaption { color: color-mix(in srgb, var(--green-1) 40%, white); }
   .voice figcaption::before { content: "— "; }
   .voices-foot { margin-top: 24px; font-size: 14px; color: var(--ink-mute); }
 
@@ -991,7 +998,7 @@
   document.getElementById('demo-poster').addEventListener('click', function (e) {
     e.preventDefault();
     var f = document.createElement('iframe');
-    f.src = 'https://www.youtube-nocookie.com/embed/xLs1k6Vncpc?autoplay=1&rel=0';
+    f.src = 'https://www.youtube-nocookie.com/embed/xLs1k6Vncpc?autoplay=1&rel=0&loop=1&playlist=xLs1k6Vncpc&iv_load_policy=3';
     f.title = 'Neight demo video';
     f.allow = 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share';
     f.setAttribute('allowfullscreen', '');
@@ -1045,43 +1052,6 @@
   </div>
 </section>
 
-<!-- ============ WHAT USERS SAY ============ -->
-<section id="voices">
-  <div class="wrap">
-    <div class="sec-head">
-      <div class="sec-kicker">What people say</div>
-      <h2 class="sec-title">From people <em>who write with it.</em></h2>
-    </div>
-    <div class="voices-grid">
-      <figure class="voice">
-        <blockquote lang="ta">நான் தொடர்ந்து பயன்படுத்தி வருகிறேன். நன்றாக இருக்கிறது. ஆனால் எழுத்து வழுக்கிக் கொண்டு செல்கிறது.</blockquote>
-        <figcaption>M M</figcaption>
-      </figure>
-      <figure class="voice">
-        <blockquote lang="en">I&rsquo;ve been using the Mac version ever since the launch. Seamless and distraction-free editor. I personally feel my writing has improved after using this.</blockquote>
-        <figcaption>J R</figcaption>
-      </figure>
-      <figure class="voice">
-        <blockquote lang="ta">மிகவும் மகிழ்ச்சி. அன்பின் வாழ்த்துக்கள்</blockquote>
-        <figcaption>K</figcaption>
-      </figure>
-      <figure class="voice">
-        <blockquote lang="ta">தமிழில் எழுதுவோருக்குப் பொதுவாக இருந்துவந்த நீண்டநாள் சிக்கல் தீர்ந்தது என நினைக்கிறேன்.</blockquote>
-        <figcaption>R S</figcaption>
-      </figure>
-      <figure class="voice">
-        <blockquote lang="ta">சிறப்பு. நன்றி.</blockquote>
-        <figcaption>A A</figcaption>
-      </figure>
-      <figure class="voice">
-        <blockquote lang="en">Wonderful initiative.</blockquote>
-        <figcaption>D</figcaption>
-      </figure>
-    </div>
-    <p class="voices-foot">Unedited comments from Neight users, shown by initials.</p>
-  </div>
-</section>
-
 <!-- ============ WHAT'S NEW ============ -->
 <section id="whats-new" style="padding-top: clamp(40px, 5vw, 64px); padding-bottom: clamp(40px, 5vw, 64px); border-top: 0;">
   <div class="wrap">
@@ -1095,6 +1065,71 @@
         <span class="news-card-arrow">Read the changelog &rarr;</span>
       </div>
     </a>
+  </div>
+</section>
+
+<!-- ============ WHY ============ -->
+<section id="why">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">Why it exists</div>
+      <h2 class="sec-title">Built by a writer, <em>for writers.</em></h2>
+    </div>
+
+    <blockquote class="why-quote">
+      Neight started because Tamil text wasn&rsquo;t rendering right in newer Windows Notepad, and the alternatives were either too heavy, too cluttered, or just not suited to quick bilingual writing.
+    </blockquote>
+
+    <div class="why-body">
+      <p>
+        The goal was simple: a small, dependable editor that feels close to Notepad, but works better for the way real writing actually happens &mdash; switching languages mid-sentence, drafting in Markdown, exporting a clean PDF, recovering when the laptop dies.
+      </p>
+      <p>
+        Neight is a personal project, <b>vibe-coded</b> with AI assistance over evenings and weekends. That means a lot of the code was scaffolded in conversation with an AI pair, then read, edited, tested, and shipped by a human. The AI never touches your text &mdash; it helped <i>build</i> the app, it doesn&rsquo;t <i>run inside</i> the app. Your text <b>never</b> leaves your device.
+      </p>
+      <p>
+        Neight is especially useful if you want a simple editor for short and medium-form writing, better support for Tamil + English workflows, or a Markdown-capable editor without a cluttered toolbar &mdash; instead of reaching for a full IDE or a word processor.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ WHAT USERS SAY ============ -->
+<section id="voices">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">What people say</div>
+      <h2 class="sec-title">From people <em>who write with it.</em></h2>
+    </div>
+    <div class="voices-grid">
+      <figure class="voice">
+        <blockquote lang="ta">நான் தொடர்ந்து பயன்படுத்தி வருகிறேன். நன்றாக இருக்கிறது. ஆனால் எழுத்து வழுக்கிக் கொண்டு செல்கிறது.</blockquote>
+        <figcaption>M M</figcaption>
+      </figure>
+      <figure class="voice dark">
+        <blockquote lang="en">I&rsquo;ve been using the Mac version ever since the launch. Seamless and distraction-free editor. I personally feel my writing has improved after using this.</blockquote>
+        <figcaption>J R</figcaption>
+      </figure>
+      <figure class="voice dark">
+        <blockquote lang="ta">தமிழில் எழுதுவோருக்குப் பொதுவாக இருந்துவந்த நீண்டநாள் சிக்கல் தீர்ந்தது என நினைக்கிறேன்.</blockquote>
+        <figcaption>R S</figcaption>
+      </figure>
+      <div class="voice voice-short">
+        <figure class="line">
+          <blockquote lang="ta">மிகவும் மகிழ்ச்சி. அன்பின் வாழ்த்துக்கள்</blockquote>
+          <figcaption>K</figcaption>
+        </figure>
+        <figure class="line">
+          <blockquote lang="ta">சிறப்பு. நன்றி.</blockquote>
+          <figcaption>A A</figcaption>
+        </figure>
+        <figure class="line">
+          <blockquote lang="en">Wonderful initiative.</blockquote>
+          <figcaption>D</figcaption>
+        </figure>
+      </div>
+    </div>
+    <p class="voices-foot">Unedited comments from Neight users, shown by initials.</p>
   </div>
 </section>
 
@@ -1349,32 +1384,6 @@
           ↓ Download Neight.exe <span class="sz">unsigned · latest build</span>
         </a>
       </article>
-    </div>
-  </div>
-</section>
-
-<!-- ============ WHY ============ -->
-<section id="why">
-  <div class="wrap">
-    <div class="sec-head">
-      <div class="sec-kicker">Why it exists</div>
-      <h2 class="sec-title">Built by a writer, <em>for writers.</em></h2>
-    </div>
-
-    <blockquote class="why-quote">
-      Neight started because Tamil text wasn&rsquo;t rendering right in newer Windows Notepad, and the alternatives were either too heavy, too cluttered, or just not suited to quick bilingual writing.
-    </blockquote>
-
-    <div class="why-body">
-      <p>
-        The goal was simple: a small, dependable editor that feels close to Notepad, but works better for the way real writing actually happens &mdash; switching languages mid-sentence, drafting in Markdown, exporting a clean PDF, recovering when the laptop dies.
-      </p>
-      <p>
-        Neight is a personal project, <b>vibe-coded</b> with AI assistance over evenings and weekends. That means a lot of the code was scaffolded in conversation with an AI pair, then read, edited, tested, and shipped by a human. The AI never touches your text &mdash; it helped <i>build</i> the app, it doesn&rsquo;t <i>run inside</i> the app. Your text <b>never</b> leaves your device.
-      </p>
-      <p>
-        Neight is especially useful if you want a simple editor for short and medium-form writing, better support for Tamil + English workflows, or a Markdown-capable editor without a cluttered toolbar &mdash; instead of reaching for a full IDE or a word processor.
-      </p>
     </div>
   </div>
 </section>
