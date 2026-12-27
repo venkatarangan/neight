@@ -16,6 +16,7 @@ import html
 import threading
 import random
 import shutil
+import stat
 # subprocess, webbrowser and urllib.request are deliberately NOT imported here.
 # Each serves one rare action (New Window, Open Folder, a web search, an image-URL
 # check) and is imported inside it.  urllib.request is the costly one: it pulls in
@@ -27,10 +28,10 @@ import errno
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote
 
 # Version information
-VERSION = "2026.090"
+VERSION = "2026.091"
 
 DEFAULT_GOOGLE_SEARCH_URL_PREFIX = "https://www.google.com/search?q="
 DEFAULT_SORKUVAI_SEARCH_URL_PREFIX = "https://sorkuvai.tn.gov.in/?q="
@@ -1920,8 +1921,10 @@ class _SandboxGrants:
         # the short list of roots the user actually chose -- releasing each
         # one's access rather than just forgetting the object holding it.
         superseded = [f for f in self._folders if _is_within(f["path"], folder)]
-        for entry in superseded:
-            self._drop_access(entry)
+        # Its own name: reusing ``entry`` here put the folder being replaced back
+        # in the list in place of the one just granted.
+        for old in superseded:
+            self._drop_access(old)
         self._folders = [f for f in self._folders if not _is_within(f["path"], folder)]
         self._folders.append(entry)
         self.activate_folders()
@@ -2108,6 +2111,10 @@ def _write_user_text(path, text: str, *, grant_path=None, should_commit=None,
             route.append(name)
 
     target = Path(path)
+    if target.is_symlink():
+        # The atomic write ends in a rename, which would replace the link itself
+        # with a plain file and leave the real document unchanged.
+        target = Path(os.path.realpath(target))
     if _macos_is_sandboxed():
         folder = _sandbox_grants.writable_folder_for(target)
         if folder:
@@ -2189,9 +2196,25 @@ def _atomic_write_text(
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.{random.randrange(1 << 24):06x}.tmp~")
+    # The rename replaces the file, permissions included, so a document its owner
+    # had made private came back readable by everyone.  Carry the old mode over,
+    # and keep the temp file private until it is set.  Windows permissions are
+    # ACLs, inherited from the folder, and are not touched here.
+    mode = None
+    if os.name == "posix":
+        try:
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except OSError:
+            pass
+    opener = None if mode is None else (lambda name, flags: os.open(name, flags, 0o600))
     try:
         def _fill() -> None:
-            with open(tmp, "w", encoding=encoding, newline=newline) as fh:
+            with open(tmp, "w", encoding=encoding, newline=newline, opener=opener) as fh:
+                if mode is not None:
+                    try:
+                        os.fchmod(fh.fileno(), mode)
+                    except OSError:
+                        pass  # a filesystem without modes must still save
                 fh.write(text)
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -2852,6 +2875,120 @@ class SpacedPlainTextDocumentLayout(QPlainTextDocumentLayout):
         return QRectF(r.x(), r.y(), r.width(), n * spaced_h + extra)
 
 
+def _is_safe_document_resource(name) -> bool:
+    """May an image a Markdown document names be loaded?  Local files only.
+
+    A document can come from anyone, and rendering it must not contact another
+    machine.  ``//server/share/x.png`` and ``file://server/...`` are the ones that
+    matter: Windows answers them by signing in to that server, which hands it the
+    user's password hash.  Qt has no http support here, so refusing it costs
+    nothing.
+
+    Judged on the text rather than on QUrl's reading of it, in which part of
+    ``//?/UNC/server/share`` counts as a query and disappears; and judged both as
+    written and percent-decoded, since Qt may use either.
+    """
+    if isinstance(name, QUrl):
+        name = name.toString()
+    for text in (name, unquote(name), unquote(unquote(name))):
+        text = "".join(ch for ch in text if ch > " ").replace("\\", "/")
+        scheme = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", text)
+        kind = scheme.group(1).lower() if scheme else ""
+        if kind == "data":
+            return True
+        if kind == "file":
+            text = text[len("file:"):]
+            # file:///path has an empty server name; anything else names one.
+            if text.startswith("//"):
+                text = text[2:]
+                if not text.startswith("/"):
+                    return False
+        elif kind and len(kind) != 1:  # one letter is a Windows drive, C:/x.png
+            return False
+        if text.startswith("//"):
+            return False
+    return True
+
+
+def _remove_unsafe_images(doc: QTextDocument) -> None:
+    """Blank every image name in ``doc`` that must not be loaded.
+
+    Refusing it in loadResource() is not enough: Qt's image handler then opens
+    the name itself, and on a high-DPI screen it looks for an "@2x" file before
+    asking at all.  So the names go before the document is first laid out.
+    """
+    unsafe = []
+    block = doc.begin()
+    while block.isValid():
+        it = block.begin()
+        while not it.atEnd():
+            fragment = it.fragment()
+            fmt = fragment.charFormat()
+            if fmt.isImageFormat():
+                image = fmt.toImageFormat()
+                if not _is_safe_document_resource(image.name()):
+                    unsafe.append((fragment.position(), fragment.length(), image))
+            it += 1
+        block = block.next()
+    cursor = QTextCursor(doc)
+    for position, length, image in unsafe:
+        image.setName("")
+        cursor.setPosition(position)
+        cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
+        cursor.setCharFormat(image)
+
+
+class MarkdownPreview(QTextBrowser):
+    """The preview pane: renders a document that may not be trustworthy."""
+
+    blocked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._shown = None  # the document showHtml() last installed
+        self.setOpenLinks(False)
+        self.anchorClicked.connect(self._on_link)
+
+    def loadResource(self, kind, url):
+        if not _is_safe_document_resource(url):
+            return None
+        return super().loadResource(kind, url)
+
+    def showHtml(self, html_text: str) -> None:
+        """setHtml() with the unsafe images taken out before the first layout."""
+        doc = QTextDocument(self)  # a child, so loadResource above still applies
+        doc.setDefaultFont(self.font())
+        doc.setHtml(html_text)
+        _remove_unsafe_images(doc)
+        self.setDocument(doc)
+        # Qt deletes the document it created itself, but not ones given to it.
+        if self._shown is not None:
+            self._shown.deleteLater()
+        self._shown = doc
+
+    def _on_link(self, url: QUrl) -> None:
+        """Open web and mail links; scroll to headings; refuse the rest.
+
+        Any other scheme hands text from the document to whichever program
+        registered it, which is a well-worn way to attack a reader.
+        """
+        if url.scheme().lower() in ("http", "https", "mailto"):
+            QDesktopServices.openUrl(url)
+        elif url.isRelative() and not url.path() and not url.host() and url.hasFragment():
+            self.scrollToAnchor(url.fragment(QUrl.ComponentFormattingOption.FullyDecoded))
+        else:
+            self.blocked.emit(url.toString())
+
+
+class _ExportDocument(QTextDocument):
+    """The PDF export's document, under the same rule as the preview."""
+
+    def loadResource(self, kind, url):
+        if not _is_safe_document_resource(url):
+            return None
+        return super().loadResource(kind, url)
+
+
 class CodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2975,9 +3112,12 @@ class CodeEditor(QPlainTextEdit):
         self._refreshing_wrap_layout = True
         try:
             if wrap_enabled:
-                # Re-apply wrap mode so QTextDocument recomputes line breaks against
-                # the latest viewport width after margin/geometry changes.
-                self.setLineWrapMode(QPlainTextEdit.NoWrap)
+                # Never pass through NoWrap on the way here.  Qt already re-wraps
+                # when the viewport width changes, and unwrapping even for a moment
+                # hides the vertical scrollbar, which changes that width, which
+                # brings us straight back: text that only just overflowed the
+                # window looped for ever and the app hung on launch.
+                # tests/test_wrap_layout_loop.py
                 self.setLineWrapMode(QPlainTextEdit.WidgetWidth)
                 self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             else:
@@ -4051,12 +4191,21 @@ class DocumentSaver(QObject):
 
     # Emitted by the autosave worker thread; Qt delivers it on the UI thread,
     # which is where every piece of state below is read and written.
-    _finished = Signal(str, object)
+    # The int is the generation the write was started under.
+    _finished = Signal(str, object, int)
 
     # Widening, then steady: the first few are close enough together that a
     # passing lock is absorbed before the user notices, and the last repeats
     # for as long as it must rather than hammering a grant that is truly gone.
     _BACKOFF_SECONDS = (5, 15, 45, 120, 300)
+
+    # How long a write waits for one already in progress.  Waiting without a
+    # limit froze the window for good when an autosave was stuck on a dead
+    # network or cloud disk and the user then pressed Ctrl+S.  Giving up queues
+    # the save instead, with an emergency copy, like any other refusal.
+    _LOCK_WAIT_SECONDS = 3.0         # the user asked, and is watching
+    _LOCK_WAIT_RETRY_SECONDS = 0.1   # a timer, on the UI thread, mid-sentence
+    _LOCK_WAIT_WORKER_SECONDS = 30.0
 
     def __init__(self, *, text, log, owns_document, keep_copy, parent=None):
         super().__init__(parent)
@@ -4068,6 +4217,7 @@ class DocumentSaver(QObject):
         self.grant = None       # the spelling Qt has the sandbox grant filed under
         self._generation = 0
         self._writing = False
+        self._writer_generation = -1
         self._started_at = 0.0
         self._pending = False
         self._pending_error = None
@@ -4139,7 +4289,8 @@ class DocumentSaver(QObject):
         return self._writes
 
     # -- doing the work ----------------------------------------------------
-    def _attempt(self, text: str, kind: str, generation: int, target, grant):
+    def _attempt(self, text: str, kind: str, generation: int, target, grant,
+                 wait: float = _LOCK_WAIT_SECONDS):
         """One write.  Returns (landed, superseded, exception).
 
         ``target`` and ``grant`` are passed in rather than read from self: this
@@ -4153,12 +4304,17 @@ class DocumentSaver(QObject):
         ``should_commit`` is consulted *before* the open, so bumping the
         generation cannot stop a worker already inside its write loop.  Two
         writers there interleave from offset zero, and the older snapshot can
-        be the one that finishes last.  Serialising costs a manual save the
-        remainder of an in-flight autosave -- which it would have spent writing
-        anyway -- and makes the last writer the newest text, always.
+        be the one that finishes last.  Serialising costs a manual save up to
+        ``wait`` seconds of an in-flight autosave, and makes the last writer the
+        newest text, always: a save that gives up waiting is queued, and its
+        retry goes through this same lock.
         """
         route = []
-        with self._write_lock:
+        if not self._write_lock.acquire(timeout=wait):
+            exc = TimeoutError("an earlier save of this file has not finished")
+            self._log(self._describe(kind, ["busy"], f"failed {exc!r}", target))
+            return False, False, exc
+        try:
             self._writes += 1
             try:
                 committed = _write_user_text(
@@ -4168,6 +4324,8 @@ class DocumentSaver(QObject):
             except Exception as exc:
                 self._log(self._describe(kind, route, f"failed {exc!r}", target))
                 return False, False, exc
+        finally:
+            self._write_lock.release()
         self._log(self._describe(kind, route, "ok" if committed else "superseded", target))
         return committed, not committed, None
 
@@ -4228,37 +4386,44 @@ class DocumentSaver(QObject):
         # Captured here, on the UI thread, for the reasons in _attempt.
         target, grant = self.target, self.grant
         self._writing = True
+        self._writer_generation = generation
         self._started_at = time.monotonic()
 
         def _worker():
             landed, superseded, exc = self._attempt(
-                text, "autosave", generation, target, grant)
+                text, "autosave", generation, target, grant,
+                self._LOCK_WAIT_WORKER_SECONDS)
             if superseded:
-                self._finished.emit("", None)
+                self._finished.emit("", None, generation)
             else:
-                self._finished.emit("autosave", None if landed else exc)
+                self._finished.emit("autosave", None if landed else exc, generation)
 
         threading.Thread(target=_worker, daemon=True).start()
         return True
 
-    def _on_finished(self, kind: str, exc) -> None:
-        self._writing = False
-        self._started_at = 0.0
-        if not kind:
+    def _on_finished(self, kind: str, exc, generation: int) -> None:
+        if generation == self._writer_generation:
+            self._writing = False
+            self._started_at = 0.0
+        if not kind or generation != self._generation:
+            # Something newer has happened since this write began.  Even if its
+            # bytes landed they are old text, so they must not mark the document
+            # saved, nor delete the emergency copy of a save still queued.
             self.dropped.emit()
         elif exc is None:
             self._succeeded(kind)
         else:
             self._defer(exc)
 
-    def flush(self) -> bool:
+    def flush(self, wait: float = _LOCK_WAIT_SECONDS) -> bool:
         """One more attempt right now, for the moment before a window closes."""
         if not self._pending:
             return True
         self._retry.stop()
         self.invalidate()
         landed, superseded, exc = self._attempt(
-            self._text(), "catch-up", self._generation, self.target, self.grant)
+            self._text(), "catch-up", self._generation, self.target, self.grant,
+            wait)
         if landed or superseded:
             self._succeeded("catch-up")
             return True
@@ -4282,7 +4447,7 @@ class DocumentSaver(QObject):
             self._log(f"SAVE: catch-up held back, another window owns {self.target!r}")
             self._schedule_retry()
             return
-        self.flush()
+        self.flush(self._LOCK_WAIT_RETRY_SECONDS)
 
     def _succeeded(self, kind: str) -> None:
         was_pending = self._pending
@@ -4369,8 +4534,9 @@ class Notepad(QMainWindow):
         # Markdown preview lives beside the editor in an adjustable splitter.
         # The editor keeps its own line-number area and Word Index overlay as
         # child widgets, so re-parenting it into the splitter is safe.
-        self.preview = QTextBrowser(self)
-        self.preview.setOpenExternalLinks(True)
+        self.preview = MarkdownPreview(self)
+        self.preview.blocked.connect(lambda url: self.status.showMessage(
+            f"Not opened — the preview only follows web and email links: {url}", 5000))
         self.preview.setVisible(False)
         self.preview.setObjectName("markdownPreview")
 
@@ -5688,6 +5854,12 @@ class Notepad(QMainWindow):
             break
         if text is None and nul_fallback is not None:
             text, source_encoding = nul_fallback
+            # A stray NUL is tolerated; a file largely made of them is binary, or
+            # one a crash or power cut left filled with zeros.  Qt needs minutes
+            # to lay that out, and reopening it at launch hung every launch.
+            nuls = text.count("\x00")
+            if nuls > 4096 and nuls * 10 > len(text):
+                text = None
         if text is None:
             if notify_errors:
                 QMessageBox.critical(
@@ -7789,8 +7961,8 @@ th {{ background-color: {table_head_bg}; }}
                 "in this build."
             )
             return
-        self.preview.setHtml(html_text)
         self.preview.setFont(self.editor.font())
+        self.preview.showHtml(html_text)
 
         scroll.setValue(scroll.maximum() if at_bottom
                         else min(previous, scroll.maximum()))
@@ -7883,7 +8055,7 @@ th {{ background-color: {table_head_bg}; }}
             printer.setPageMargins(margins, _MARGIN_UNIT_MM)
             
             # Create document
-            doc = QTextDocument()
+            doc = _ExportDocument()
             doc.setDefaultFont(self.editor.font())
             
             markdown_text = self.editor.toPlainText()
@@ -7896,6 +8068,7 @@ th {{ background-color: {table_head_bg}; }}
                 # Same renderer the on-screen preview uses, so the PDF cannot
                 # disagree with what the user just previewed.
                 doc.setHtml(styled_html)
+                _remove_unsafe_images(doc)
             else:
                 # Fallback: simple text with basic markdown rendering
                 # This is a simplified version if markdown library is not available
@@ -7979,12 +8152,40 @@ th {{ background-color: {table_head_bg}; }}
                 f"Could not export to PDF:\n{str(e)}"
             )
 
+    @staticmethod
+    def _whats_new_html() -> str:
+        """The About box's summary of this version and the one before it.
+
+        The previous version differs by platform: 2026.090 was Windows only.
+        Update with every release; CHANGELOG.md has the full record.
+        """
+        previous = (
+            "<b>Before that, in 2026.090</b><br>"
+            "• Opens on PCs with Smart App Control turned on"
+            if sys.platform == "win32" else
+            "<b>Before that, in 2026.089</b><br>"
+            "• Reliable saving in OneDrive, Dropbox and iCloud Drive<br>"
+            "• Blocked saves are kept safe and retried<br>"
+            "• Writing Folders, in the Mac App Store version"
+        )
+        return (
+            "<b>New in 2026.091</b><br>"
+            "• Fixed Neight freezing at launch or while resizing the window<br>"
+            "• A file that stops Neight starting is not reopened the next time<br>"
+            "• Saving no longer freezes when a network or cloud disk stops responding<br>"
+            "• Safer Markdown preview for files from other people<br><br>"
+            f"{previous}<br><br>"
+            "<a href='https://github.com/venkatarangan/neight/blob/main/CHANGELOG.md'>All changes</a>"
+        )
+
     def show_about(self):
         msg = QMessageBox(self)
         msg.setWindowTitle("About")
         msg.setText(
             f"<b>Neight v{VERSION}</b> · pronounced \"N8\" · Handcrafted with AI<br><br>"
             "A text editor made for writers who write in Tamil and English on Windows and macOS — built for real writing.<br><br>"
+
+            f"{self._whats_new_html()}<br><br>"
 
             "Brewed at <a href='https://venkatarangan.com'>venkatarangan.com</a> with GitHub Copilot and Madras filter coffee.<br><br>"
             "<span style='color:#666;'>Provided AS IS. No warranty of performance, accuracy, or fitness for a particular purpose.</span><br><br>"
@@ -9615,7 +9816,7 @@ th {{ background-color: {table_head_bg}; }}
         _VALID_AUTOSAVE = {0, 2, 5, 15, 30}
         try:
             autosave_interval = int(data.get("autosave_interval", 5))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # Overflow: Infinity
             autosave_interval = 5
         if autosave_interval not in _VALID_AUTOSAVE:
             autosave_interval = 5
@@ -9737,7 +9938,7 @@ th {{ background-color: {table_head_bg}; }}
         self._word_index_halo_opacity_light = self._normalize_opacity(raw_halo_light, 230)
         self._word_index_color = self._normalize_word_index_color(raw_word_index_color)
         self._word_index_alignment = self._normalize_word_index_alignment(raw_word_index_alignment)
-        self._word_index_top_margin = max(0, min(60, int(raw_word_index_top_margin) if str(raw_word_index_top_margin).lstrip('-').isdigit() else 20))
+        self._word_index_top_margin = max(0, min(60, int(raw_word_index_top_margin) if str(raw_word_index_top_margin).lstrip('-').isdecimal() else 20))
         self._tamil_reading_wpm = self._normalize_reading_speed(data.get("tamil_reading_wpm", 150), 150)
         self._english_reading_wpm = self._normalize_reading_speed(data.get("english_reading_wpm", 250), 250)
         raw_google_prefix = data.get("google_search_url_prefix")
@@ -9755,7 +9956,7 @@ th {{ background-color: {table_head_bg}; }}
         family = data.get("font_family")
         size = data.get("font_size")
         # Normalise size: accept int or float (e.g. 12.0 written by an older version)
-        if isinstance(size, float) and size == int(size):
+        if isinstance(size, float) and size.is_integer():  # False for inf and nan
             size = int(size)
         # If family is absent or empty, fall back to a platform-appropriate default
         # so the editor never silently inherits whatever Qt picks as its default.
@@ -9936,7 +10137,7 @@ th {{ background-color: {table_head_bg}; }}
             if getattr(self, "_initial_file", None):
                 self._last_session_file = last_file
             else:
-                self._open_file_path(last_file, notify_errors=False, show_status=False)
+                self._reopen_last_file(last_file)
 
         self._settings_cache = data
         # Start the autosave timer now so recovery writes fire even for brand-new
@@ -9945,6 +10146,61 @@ th {{ background-color: {table_head_bg}; }}
         # running from _open_file_path → _start_autosave; restarting is harmless.)
         self._start_autosave()
         return True
+
+    # How long the window must have been responding, after reopening the last
+    # file, before that file is trusted at the next launch.
+    _REOPEN_SETTLE_MS = 2000
+
+    def _reopen_marker_path(self) -> Path:
+        return self.settings.path.with_name("reopening-last-file.txt")
+
+    def _reopen_last_file(self, last_file: str) -> None:
+        """Continue where the user left off, unless that is what hung last time.
+
+        Reopening the last file turns any hang it causes into one at *every*
+        launch, with no way in to change the setting: a word-wrap bug did this
+        to 2026.089.  So a marker is written first and removed by a timer, which
+        can only fire once the window is responding.  A marker still there at
+        launch means the previous attempt never got that far, and the file is
+        left alone this once.
+        """
+        marker = self._reopen_marker_path()
+        try:
+            if marker.exists():
+                marker.unlink()
+                self._write_autosave_log(
+                    f"STARTUP: last file not reopened, the previous launch did "
+                    f"not finish opening it.  path={last_file!r}")
+                QTimer.singleShot(0, lambda: self._explain_file_not_reopened(last_file))
+                return
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(str(os.getpid()), encoding="utf-8")
+        except OSError:
+            pass  # without a marker this is simply the old behaviour
+        self._open_file_path(last_file, notify_errors=False, show_status=False)
+        QTimer.singleShot(self._REOPEN_SETTLE_MS, self, self._clear_reopen_marker)
+
+    def _clear_reopen_marker(self) -> None:
+        """Remove the marker, if it is this window's own."""
+        marker = self._reopen_marker_path()
+        try:
+            if marker.read_text(encoding="utf-8") == str(os.getpid()):
+                marker.unlink()
+        except (OSError, UnicodeDecodeError):
+            pass
+
+    def _explain_file_not_reopened(self, last_file: str) -> None:
+        box = QMessageBox(self)
+        box.setAttribute(Qt.WA_DeleteOnClose, True)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("Last File Not Reopened")
+        box.setTextFormat(Qt.PlainText)
+        box.setText(
+            "Neight did not finish starting last time, so it has not reopened "
+            f"this file:\n{last_file}\n\n"
+            "The file has not been changed. You can open it with File › Open."
+        )
+        box.open()  # not exec(): the editor stays usable for whatever comes next
 
     def _save_preferences(self) -> bool:
         """Persist current window state.  Returns True when the write succeeded.
@@ -11665,6 +11921,7 @@ th {{ background-color: {table_head_bg}; }}
     def closeEvent(self, event):
         if self._maybe_save_changes():
             self._release_document_lock()
+            self._clear_reopen_marker()
             # Release the scoped access this window was holding.  Qt would drop
             # it when the process exits anyway, but a window closed inside a
             # still-running app (New Window spawns processes, Finder reuses the

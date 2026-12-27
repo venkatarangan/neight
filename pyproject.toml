@@ -40,7 +40,7 @@
 
 [project]
 name = "neight"
-version = "2026.090"
+version = "2026.091"
 description = "A text editor for writers who work in Tamil and English"
 readme = "README.md"
 license = { file = "LICENSE" }

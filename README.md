@@ -30,17 +30,25 @@ direct download.
 Neight is distributed through the app stores. They handle installation, updates
 and signing for you, and are the recommended route on both platforms.
 
-**New in 2026.089 (December 2026):** a blocked save is now kept safe and
-retried automatically. On the Mac App Store, saving files in OneDrive, Dropbox
-and iCloud Drive now works reliably, and **Settings → Writing Folders** lets you
-grant a folder once so every file in it can always be saved. Windows gets a fix
-for an occasional save failure.
+**New in 2026.091 (December 2026), coming to both stores:** fixes Neight
+freezing, usually straight after launch, when word wrap was on and the text only
+just overflowed the window. A file that stops Neight starting is no longer
+reopened at the next launch, and saving no longer freezes when a network or cloud
+disk stops responding. The Markdown preview is safer with files from other
+people: it no longer loads images from other computers, and opens only web and
+email links.
 
 **New in 2026.090 (Windows), now on the Microsoft Store:** fixes the Store
 version of 2026.089 not opening on PCs with Smart App Control turned on. That
 build was packaged as one self-unpacking exe whose files Windows could not
 verify; it is now a folder of files inside the signed package. As a side effect
 it should start faster and the download is smaller.
+
+**New in 2026.089 (December 2026):** a blocked save is now kept safe and
+retried automatically. On the Mac App Store, saving files in OneDrive, Dropbox
+and iCloud Drive now works reliably, and **Settings → Writing Folders** lets you
+grant a folder once so every file in it can always be saved. Windows gets a fix
+for an occasional save failure.
 
 - **macOS:** [Get Neight from the Mac App Store](https://apps.apple.com/app/neight/id6800348235?mt=12) — signed, sandboxed, and updated by the App Store. No Gatekeeper prompt.
 - **Windows:** [Get Neight from the Microsoft Store](https://apps.microsoft.com/detail/9pj70ndp41lv) — no SmartScreen prompt, because Microsoft re-signs every Store package.
@@ -86,6 +94,13 @@ packaged in a way Smart App Control rejects. **2026.090 fixes it**: update
 Neight from the Microsoft Store (**Help → Debug Info** then shows 2026.090).
 The unsigned `Neight.exe` download is blocked on such
 a PC by design; use the Store version.
+
+### If Neight freezes at launch
+
+Versions up to 2026.090 can freeze straight after launch while reopening the
+last file. **2026.091 fixes it.** Until it reaches your store: force quit Neight,
+then open a small `.txt` file with **Open With → Neight**, so that the last file
+is not reopened, and turn off **Format → Word Wrap**.
 
 ### Install on macOS
 
@@ -151,7 +166,7 @@ Additional screenshots are in the [screenshots](screenshots) folder.
 - **A save that fails is retried, not announced.** If the system refuses a write — a cloud-synced folder that has withdrawn permission, a file another program is holding for a moment — Neight keeps a copy of your text where nothing can refuse it, retries in the background on a widening schedule, and says *Not saved yet* in the status bar and the window title. No dialog interrupts your typing, and nothing asks you to save the file again by hand. You are only asked about it if you close the window while a save still has not gone through.
 - **Recovery copies for unsaved documents** — if you have typed text but not yet named the file, Neight silently writes a recovery copy to `~/Documents/Neight/` on every autosave tick. The recovery file is cleaned up automatically the moment you save, open another file, or start a new document. Use **File → View Recovery Folder** to open the folder, and **File → Empty Recovery Folder** to delete old copies. *(In the Mac App Store build, from 2026.086, these live in `~/Library/Application Support/Neight/` instead — sandboxed apps cannot use your real Documents folder. **View Recovery Folder** always takes you to the right place.)*
 - **Smart suggested filename** — when you press `Ctrl+S` on an unsaved document, the save dialog opens pre-filled with a name derived from the first words of your text (up to 4 words, max 100 characters). Accept it, edit it, or choose a different location — the dialog behaves exactly as usual.
-- **Continue where you left off** — reopens your last file at startup (toggleable under Settings)
+- **Continue where you left off** — reopens your last file at startup (toggleable under Settings). If Neight did not finish starting last time, it leaves that file closed and tells you which one it was
 - **Auto-Hide Scrollbar** — scrollbar flashes briefly when you scroll, then disappears to keep the writing area clean
 - **Plain-text paste** (`Shift+Ctrl+V`) — strips formatting on paste
 - **New Window** — open a second instance for side-by-side writing
@@ -328,8 +343,9 @@ Neight is a personal project, vibe-coded with AI assistance and brewed at [venka
 ## Changelog
 
 [CHANGELOG.md](CHANGELOG.md) records what changed in each build, tagged by
-platform. The most recent entry, 2026.090, covers the Microsoft Store fix for
-PCs with Smart App Control on; 2026.089 covers the fix for saves refused in
+platform. The most recent entry, 2026.091, covers the freeze at launch and a
+security review; 2026.090 covers the Microsoft Store fix for PCs with Smart App
+Control on; 2026.089 covers the fix for saves refused in
 cloud-synced folders, the retry queue and Writing Folders.
 
 ---

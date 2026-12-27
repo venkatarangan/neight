@@ -7,6 +7,10 @@ notice by hand.
 QT_QPA_PLATFORM=offscreen python3 tests/test_startup_settings.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_text_integrity.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_cursor_layout.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_wrap_layout_loop.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_reopen_guard.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_save_safety.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_untrusted_documents.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_input_gestures.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_selection_counts.py
 QT_QPA_PLATFORM=offscreen python3 tests/test_unsaved_prompt.py
@@ -31,6 +35,22 @@ runtime dependencies.
   (including BOM-less UTF-16/32), and Replace All. Guards two fixed bugs: Qt's
   `toPlainText()` rewriting no-break spaces on every save, and a BOM-less UTF-16
   file opening as `H e l l o` with a NUL between every character.
+
+- **`test_wrap_layout_loop.py`** — with word wrap on, every window size must
+  settle. Unwrapping momentarily during a resize once made the vertical
+  scrollbar appear and disappear for ever, hanging the app on launch.
+
+- **`test_reopen_guard.py`** — if a launch never finished reopening the last
+  file, the next one must leave it closed, say so, and then behave normally.
+
+- **`test_save_safety.py`** — Ctrl+S must not freeze behind a stuck autosave, and
+  that autosave's old text, landing late, must not count as the current save.
+  Also: saving keeps a file's permissions and symlinks, and granting a writing
+  folder again replaces the old permission.
+
+- **`test_untrusted_documents.py`** — Markdown from someone else must not contact
+  other machines or launch programs, zero-filled files must be refused quickly,
+  and damaged settings values must not stop Neight launching.
 
 - **`test_cursor_layout.py`** — the logical cursor position, the painted caret
   and the position a click maps to must all agree. The custom line-spacing

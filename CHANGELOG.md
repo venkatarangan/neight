@@ -7,6 +7,46 @@ Anything untagged is cross-platform.
 
 ---
 
+## 2026.091 — 2026-12-27
+
+**[Both]** Built for macOS and handed over for signing on 2026-12-27; not in
+either store yet.
+
+**[Both]** Fixed a hang where Neight stopped responding, typically straight
+after launch when it reopened the last file. With word wrap on, text that only
+just overflowed the window needed a scrollbar when wrapped and none when not,
+and the wrap refresh unwrapped for a moment each time. The scrollbar came and
+went without end. Reported from the Mac App Store build 2026.089.
+
+**[Both]** Neight no longer reopens a file that stopped it starting. Reopening
+the last file turned one bad file into a hang at every launch, with no way in to
+switch the setting off. If a launch never finishes, the next one starts empty
+and says which file it left alone. The file itself is not touched.
+
+**[Both]** Help › About now lists what is new in this version and the last.
+
+A review for similar faults, and a security audit, found and fixed these:
+
+- **[Both]** Saving could freeze the window for good if an autosave was stuck on
+  an unresponsive network or cloud disk. The save now waits three seconds, then
+  is queued with an emergency copy, like any other save that cannot land.
+- **[Both]** A file filled with zeros, as a power cut can leave behind, froze
+  Neight, and again at every launch if it was the last file. It is now refused.
+- **[Both]** Damaged values in `settings.json` could stop Neight launching.
+- **[Both]** Security: the Markdown preview and PDF export no longer load images
+  from other machines. On Windows, `//server/share/x.png` made Windows sign in
+  to that server, exposing the user's password hash.
+- **[Both]** Security: the preview opens only web and email links. Other link
+  types could start other programs. Links to headings now scroll; links to local
+  files are no longer followed.
+- **[macOS]** Saving a private file (mode 600) made it readable by everyone, and
+  saving through a symlink replaced the link. Both are now kept. Mac App Store
+  builds were affected only inside a granted writing folder.
+- **[macOS]** Granting a writing folder that contained one already on the list
+  kept the old, possibly broken, permission instead of the new one.
+
+---
+
 ## 2026.090 — 2026-12-17
 
 **[Windows]** A Windows-only release; the Mac stays on 2026.089.
