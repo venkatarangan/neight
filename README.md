@@ -10,6 +10,8 @@
 network calls at all — it never checks for updates or contacts any server on
 its own. Every network request happens because you clicked something.
 
+**Also try [NeightPlus](https://plus.neight.app/)**, a sister app built with web tools, on the [Microsoft Store](https://apps.microsoft.com/detail/9NF0KFG260S9). Neight continues alongside it.
+
 ---
 
 ## Quick Start
